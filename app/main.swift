@@ -228,20 +228,18 @@ struct HealthSummary {
 
     /// 纯函数:输入检查结果,输出分数和一句话结论。
     ///
-    /// 硬性项是「Claude 能不能启动」的开关,不是可以慢慢扣的分项 ——
-    /// 代理内核没起来还挂着 85 分,等于告诉用户「小毛病,能用」,而实际是起不来。
-    /// 所以硬性项一失败就直接塌到 30 分以下,其余项走四维加权。
+    /// 任何失败项都是「Claude 能不能启动」的开关。可关闭项在默认配置下仍会阻断,
+    /// 只有核心按用户设置把 fail 降成 warn 后才走四维加权。
     static func evaluate(_ rows: [CheckRow]) -> HealthSummary {
         let hard = rows.filter { !$0.canDisable }
         let soft = rows.filter { $0.canDisable }
-        let hardBad = hard.filter { $0.state == .fail || $0.state == .config }
-        let softBad = soft.filter { $0.state == .fail || $0.state == .config }
+        let bad = rows.filter { $0.state == .fail || $0.state == .config }
         let hardWarn = hard.filter { $0.state == .warn }.count
         let softWarn = soft.filter { $0.state == .warn }.count
 
-        if let first = hardBad.first {
-            let score = max(0, 28 - (hardBad.count - 1) * 9)
-            let tail = hardBad.count > 1 ? "，另有 \(hardBad.count - 1) 项" : ""
+        if let first = bad.first {
+            let score = max(0, 28 - (bad.count - 1) * 9)
+            let tail = bad.count > 1 ? "，另有 \(bad.count - 1) 项" : ""
             return HealthSummary(score: score, level: .cannotStart, badge: "无法启动",
                                  headline: "\(first.name)未通过\(tail) · Claude 不会启动")
         }
@@ -249,11 +247,6 @@ struct HealthSummary {
         // 四维加权（见 Weight）。之前是「每条警告扣 6 分」，一条提示最多 6 分，
         // 于是「出口是转租机房、纯净度 49」和「时区格式不对」等价 —— 88 分就是这么来的。
         let noticeScore = max(0, 100 - deductions(rows).total)
-
-        if let first = softBad.first {
-            return HealthSummary(score: noticeScore, level: .notice, badge: "可以启动",
-                                 headline: "\(first.name)未通过 · 不影响启动")
-        }
 
         let notices = hardWarn + softWarn
         if notices > 0 {
@@ -1683,9 +1676,10 @@ final class VM: ObservableObject {
     /// 它自己打印的就是「一键修复改不了这项」。界面给按钮、hero 还写「点修复即可」,
     /// 用户点完只会拿到一句修不了 —— 承诺和能力对不上。现在移出可修清单,
     /// 改由检查项自己的 detail 写明「去客户端把 DNS 设为隧道/DoH」。
+    /// DNS 泄露与 DNS 走隧道是两项:前者能写托管修复块,后者仍需用户改客户端。
     static let fixableNames: Set<String> = [
         "代理内核", "TUN 网卡", "时区", "地区", "IPv6 关闭",
-        "WebRTC", "保镖在线", "规则置顶", "客户端语言",
+        "WebRTC", "保镖在线", "规则置顶", "客户端语言", "DNS 泄露",
     ]
 
     /// 修不了、但换节点/换线路就能解决的项。剩下的那些(DNS 没走隧道)得去
@@ -2232,7 +2226,13 @@ final class VM: ObservableObject {
         if text.contains("地区") { names.append("地区") }
         if text.contains("IPv6") { names.append("IPv6 关闭") }
         if text.contains("保镖") { names.append("保镖在线") }
-        if text.contains("DNS") { names.append("DNS 走隧道") }
+        if text.contains("DNS") {
+            if text.contains("泄露") || text.contains("上游") || text.contains("修复块") {
+                names.append("DNS 泄露")
+            } else {
+                names.append("DNS 走隧道")
+            }
+        }
         if text.contains("WebRTC") { names.append("WebRTC") }
         if text.contains("语言") { names.append("客户端语言") }
         if text.contains("规则") { names.append("规则置顶") }

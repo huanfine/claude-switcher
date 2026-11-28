@@ -803,11 +803,9 @@ struct MenuBarModelTests {
                 try expect(purityOnly.score < notices.score,
                            "纯净度 49 一个人要比两条提示加起来更重（\(purityOnly.score) vs \(notices.score)）")
 
-                // (3) 四个维度的上限加起来正好 100:每个维度都打到上限时总分归零,
-                //     不会出现「什么都错了还剩 40 分」这种事。
-                //     注意这里全用 warn 而不是 fail —— 硬性项一 fail 就走短路(≤28),
-                //     走不到加权分支;能让四个维度同时打满的只有「一堆 warn + 几个软 fail」。
-                let everythingBad = HealthSummary.evaluate(rows([
+                // (3) 四个维度的上限加起来正好 100:每个维度都打到上限时总扣分为 100。
+                //     fail/config 现在会先短路启动判定,这里直接验 deductions 的封顶。
+                let everythingBad = HealthSummary.deductions(rows([
                     // 身份 = 40(纯净度 0 分折算满) + 6 + 4 = 50 → 封顶 40
                     "IP纯净度": .warn, "ASN属性": .warn, "IP一致": .warn,
                     // 隔离 = 10 + 10 + 8 + 12 = 40 → 封顶 30
@@ -817,12 +815,28 @@ struct MenuBarModelTests {
                     // 守护 = 8 + 7 + 8 = 23 → 封顶 15
                     "保镖": .warn, "规则置顶": .warn, "代理内核": .warn,
                 ], details: ["IP纯净度": "评分 0/100 · 机房"]))
-                try expect(everythingBad.score == 0, "四维全打满应归零，实际 \(everythingBad.score)")
+                try expect(everythingBad.total == 100, "四维全打满总扣分应为 100，实际 \(everythingBad.total)")
 
                 // (4) 「DNS泄露」进身份维度,权重 4;它是可修复项不是故障,
                 //     而且用户关掉(可关闭项)绝不能算扣分。
                 let betterNode = HealthSummary.evaluate(rows(["DNS泄露": .warn]))
                 try expect(betterNode.score == 96, "DNS泄露 warn 应只扣 4 分，实际 \(betterNode.score)")
+                try expect(betterNode.level == .notice && betterNode.badge == "可以启动",
+                           "非关键失败已在核心降为 warn 时才不影响启动")
+
+                // 可关闭只表示用户能关掉这项,不表示默认 fail 可以启动。核心的
+                // report/2 与 App 的 phase 都把 fail/config 当 blocker,首页必须一致。
+                let dnsLeak = HealthSummary.evaluate(rows(["DNS泄露": .fail]))
+                try expect(dnsLeak.level == .cannotStart, "DNS泄露 fail 必须判定为无法启动")
+                try expect(dnsLeak.score < 30, "启动被阻断时分数不能仍显示健康，实际 \(dnsLeak.score)")
+                try expect(dnsLeak.badge == "无法启动", "DNS泄露 fail 不能显示「可以启动」")
+                try expect(dnsLeak.headline.contains("DNS泄露") && dnsLeak.headline.contains("不会启动"),
+                           "阻断结论必须点名 DNS泄露，实际 \(dnsLeak.headline)")
+
+                let dnsConfig = HealthSummary.evaluate(rows(["DNS泄露": .config]))
+                try expect(dnsConfig.level == .cannotStart && dnsConfig.badge == "无法启动",
+                           "非关键项 config 同样不能显示「可以启动」")
+
                 let notScanned = HealthSummary.evaluate(rows(["DNS泄露": .skip]))
                 try expect(notScanned.score == 100, "用户关闭的项不该扣分，实际 \(notScanned.score)")
                 let disabled = HealthSummary.evaluate(rows(["IP一致": .skip]))
@@ -904,12 +918,22 @@ struct MenuBarModelTests {
                     "Claude 客户端语言 → en-US ✓",
                     "置顶规则 ✓ 已验证内核加载",
                     "WebRTC ✓ 仅返回代理出口地址",
+                    "FIX:DNS 修复块 ✓ 无变化",
                 ]
                 let reached = Set(lines.flatMap { VM.fixTargets(of: $0) })
                 let missed = VM.fixableNames.subtracting(reached)
                 try expect(missed.isEmpty, "可修清单里这些项没有能认领它的 FIX 输出:\(missed.sorted())")
 
-                // DNS 修不了,所以不该在可修清单里(给了按钮就是假承诺);
+                try expect(VM.fixableNames.contains("DNS 泄露"), "DNS 泄露架构可由 fix 修复,必须有入口")
+                for line in ["FIX:DNS 上游存在泄露架构(fallback 并发查询未清空)",
+                             "FIX:DNS 修复块 ✓ 无变化",
+                             "FIX:DNS 修复块 ✗ 无法写入 Merge.yaml",
+                             "FIX:DNS ⚠ 重启后运行配置仍是泄露架构"] {
+                    try expect(VM.fixTargets(of: line) == ["DNS 泄露"],
+                               "DNS 架构修复回执必须落到泄露行:\(line) → \(VM.fixTargets(of: line))")
+                }
+
+                // DNS 走隧道修不了,所以不该在可修清单里(给了按钮就是假承诺);
                 // 但 fix() 仍会为它打一句「改不了」,这句必须还能落到 DNS 那一行,
                 // 用户才知道为什么点了没变化、下一步该去哪儿改。
                 try expect(!VM.fixableNames.contains("DNS 走隧道"), "修不了的项不该给「修复」按钮")
