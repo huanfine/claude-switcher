@@ -98,6 +98,7 @@ jobs:
           ARCH_LABEL="$(cat ARCH_LABEL)"
           test -n "$ARCH_LABEL"
           shasum -a 256 \
+            "ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.dmg" \
             "ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.zip" \
             "ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-app-only.zip" \
             "ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-app-only.dmg" \
@@ -113,6 +114,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           ARCH_LABEL="$(cat build/ARCH_LABEL)"
           ASSETS=(
+            "build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.dmg"
             "build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.zip"
             "build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-app-only.zip"
             "build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-app-only.dmg"

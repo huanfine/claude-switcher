@@ -139,25 +139,29 @@ repository, command-line script, and build artifact name.
 
 ## Install
 
-### Another machine: one package, one double-click (recommended)
+### Another machine: one download, no unzipping (recommended)
 
-Download `*-macos-universal-full.zip` from the
+Download `*-macos-universal-full.dmg` from the
 [latest release](https://github.com/huanfine/claude-switcher/releases/latest),
-unzip it, and double-click `INSTALL.command`. Confirm the proxy group / region and
-enter your password once; the app appears on the Desktop.
+double-click to open the disk image, and double-click the prominent
+`INSTALL.command` inside it — no unzipping required. Confirm the proxy group /
+region and enter your password once; the app appears on the Desktop. If you cannot
+open the DMG, use the same version's `*-macos-universal-full.zip` and run the same
+`INSTALL.command` after unzipping.
 
 The bundle already contains the compiled app, core script, daemons, and installer:
 **no Xcode, no choosing between packages, no separate upgrade command.** The target
 needs macOS 13+, Apple Silicon or Intel (universal binary), python3, a running proxy client, and the Claude
 desktop app. The app is ad-hoc signed and not notarized, so the first launch may need
-right-click → Open (the launcher clears download quarantine inside the package).
-**Use only `INSTALL.command`.** Current full bundles are ASCII-only: after unzipping,
-that is the one and only `.command` in the folder. macOS Archive Utility renders
-Chinese filenames from older bundles as garbled text even when the UTF-8 flag is set;
-that garbled `.command` cannot be opened and is not an entry point — do not
-double-click it and do not paste its name into a terminal. If you already unzipped a
-bundle that contains `INSTALL.command`, just run `./INSTALL.command` there; no need
-to download again. See `README-INSTALL.txt` inside the package.
+right-click → Open (the launcher attempts to clear download quarantine inside the package).
+**Use only `INSTALL.command`.** The DMG shows only the installer and a short README;
+the complete payload is hidden and invoked directly. ZIP bundles are ASCII-only and
+likewise have only one top-level `.command`. macOS Archive Utility renders Chinese
+filenames from older bundles as garbled text even when the UTF-8 flag is set; that
+garbled `.command` cannot be opened and is not an entry point — do not double-click
+it and do not paste its name into a terminal. If you already unzipped a bundle that
+contains `INSTALL.command`, just run `./INSTALL.command` there; no need to download
+again. See `README-INSTALL.txt` in the image or package.
 
 **Do not use the old upstream `YOURSJEYO/claude-switcher` release**: its core script
 predates `node-scan` / `slot-node` and fails with `exit code 2` on node scan.
@@ -185,11 +189,12 @@ upgrades only half of it. Releases that change only the core script (such as
 
 When in doubt, re-run the full bundle — it is the least error-prone path:
 
-1. Download `*-macos-universal-full.zip` from the
+1. Download `*-macos-universal-full.dmg` from the
    [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
-2. Unzip it and double-click the top-level `INSTALL.command`; enter your login
-   password once. The installer overwrites the desktop app, the core script and the
-   daemons, and **does not delete account slots, snapshots, or proxy settings**.
+2. Open the image and double-click the top-level `INSTALL.command`; for a ZIP,
+   unzip it and run the same entry point. Enter your login password once. The
+   installer overwrites the desktop app, the core script and the daemons, and
+   **does not delete account slots, snapshots, or proxy settings**.
 3. Fully quit the old menu-bar app, reopen it, and verify both halves:
 
 ```bash
@@ -205,9 +210,9 @@ changes with every fix.
 Then click Repair again. The new UI separates "the script never started", "some
 items were fixed but the final re-check failed", and "this item cannot be fixed by
 script" instead of showing one generic "script failed". If it still does not work,
-run `bash scripts/diagnose-fix.sh` from the unzipped folder and send back
-`claude-fix-diagnosis.txt` from the Desktop; it contains every `FIX:` line and the
-real exit code.
+download and unzip the same version's `*-macos-universal-full.zip`, run
+`bash scripts/diagnose-fix.sh` there, and send back `claude-fix-diagnosis.txt` from
+the Desktop; it contains every `FIX:` line and the real exit code.
 
 ### From source
 

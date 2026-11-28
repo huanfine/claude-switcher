@@ -241,6 +241,62 @@ class FullPackageTests(unittest.TestCase):
                 self.assertTrue(by_name["TOP/一键安装.command"].flag_bits & 0x800)
                 self.assertTrue(by_name["TOP/INSTALL.command"].external_attr >> 16 & 0o111)
 
+    def _dmg_launcher(self):
+        packager = PACKAGER.read_text()
+        match = re.search(
+            r"cat > \"\$FULL_DMG_STAGE/INSTALL\.command\" <<'DMG_ASCII_EOF'\n"
+            r"(.*?)\nDMG_ASCII_EOF",
+            packager,
+            re.S,
+        )
+        self.assertIsNotNone(match, "打包脚本里找不到完整 DMG 的安装入口")
+        return match.group(1)
+
+    def test_full_dmg_launcher_runs_hidden_payload(self):
+        launcher = self._dmg_launcher()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "Claude 环境检查器"
+            installer = root / ".claude-switcher-install/installer/install.command"
+            installer.parent.mkdir(parents=True)
+            installer.write_text('#!/bin/bash\nprintf "PAYLOAD_OK:%s\\n" "$0"\n')
+            entry = root / "INSTALL.command"
+            entry.write_text(launcher)
+            entry.chmod(0o755)
+            proc = subprocess.run(
+                ["bash", str(entry)], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, cwd=td, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(f"PAYLOAD_OK:{installer}", proc.stdout)
+
+    def test_full_dmg_launcher_fails_when_payload_missing(self):
+        launcher = self._dmg_launcher()
+        with tempfile.TemporaryDirectory() as td:
+            entry = Path(td) / "INSTALL.command"
+            entry.write_text(launcher)
+            entry.chmod(0o755)
+            proc = subprocess.run(
+                ["bash", str(entry)], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=30,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("安装内容不完整", proc.stdout + proc.stderr)
+
+    def test_full_dmg_packager_contract(self):
+        script = PACKAGER.read_text()
+        for needle in (
+            'FULL_DMG="$BUILD/$FULL_NAME.dmg"',
+            'FULL_DMG_STAGE="$WORK/full-dmg"',
+            'PAYLOAD_DIR="$FULL_DMG_STAGE/.claude-switcher-install"',
+            'ditto "$FULL_ROOT" "$PAYLOAD_DIR"',
+            'cp "$FULL_ROOT/README-INSTALL.txt" "$FULL_DMG_STAGE/README-INSTALL.txt"',
+            '-srcfolder "$FULL_DMG_STAGE" -ov -format UDZO "$FULL_DMG"',
+            'chmod +x "$FULL_DMG_STAGE/INSTALL.command"',
+            'for FILE in "$FULL_ZIP" "$FULL_DMG"',
+        ):
+            self.assertIn(needle, script, f"完整 DMG 打包契约缺少: {needle}")
+        self.assertNotIn('ln -s /Applications "$FULL_DMG_STAGE/Applications"', script)
+
     def test_release_workflow_publishes_full_zip(self):
         workflow = WORKFLOW.read_text()
         # 资产名跟 package-macos.sh 写入的 ARCH_LABEL 走。现在是 universal,
@@ -249,10 +305,23 @@ class FullPackageTests(unittest.TestCase):
         self.assertIn('"build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.zip"', workflow)
         self.assertIn('ARCH_LABEL="$(cat build/ARCH_LABEL)"', workflow)
 
+    def test_release_workflow_publishes_full_dmg(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn(
+            '"ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.dmg" \\',
+            workflow,
+        )
+        self.assertIn(
+            '"build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.dmg"',
+            workflow,
+        )
+
     def test_readme_leads_with_single_package(self):
         readme = README.read_text()
+        self.assertIn("-full.dmg", readme)
         self.assertIn("-full.zip", readme)
         self.assertIn("一个包搞定", readme)
+        self.assertIn("无需解压", readme)
         self.assertIn("INSTALL.command", readme)
         self.assertIn("README-INSTALL.txt", readme)
         self.assertIn("releases/latest", readme)

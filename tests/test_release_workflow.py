@@ -31,6 +31,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(path=required):
                 self.assertIn(required, paths)
 
+    def test_release_gate_verifies_full_dmg_payload(self):
+        gate = (ROOT / "scripts/release-check.sh").read_text(encoding="utf-8")
+        self.assertIn('FULL_DMG="build/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full.dmg"', gate)
+        self.assertIn('for f in "$FULL" "$FULL_DMG"', gate)
+        self.assertIn("hdiutil attach", gate)
+        self.assertIn("hdiutil detach", gate)
+        self.assertIn('DMG_PAYLOAD="$DMG_MOUNT/.claude-switcher-install"', gate)
+        self.assertIn('"$DMG_PAYLOAD/core/claude-switch.sh"', gate)
+        self.assertIn('.claude-switcher-install/installer/install.command', gate)
+
 
 if __name__ == "__main__":
     unittest.main()

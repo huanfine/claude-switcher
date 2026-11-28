@@ -21,6 +21,17 @@ ok()   { printf '  OK   %s\n' "$*"; }
 bad()  { printf '  FAIL %s\n' "$*"; FAILS=$((FAILS + 1)); }
 note() { printf '       %s\n' "$*"; }
 
+TMP=""
+DMG_MOUNT=""
+cleanup() {
+    if [ -n "$DMG_MOUNT" ]; then
+        hdiutil detach "$DMG_MOUNT" >/dev/null 2>&1 || true
+        rmdir "$DMG_MOUNT" 2>/dev/null || true
+    fi
+    if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
+
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
     LATEST=$(ls -t build/ClaudeSwitcher-*-macos-*-full.zip 2>/dev/null | head -1)
@@ -31,6 +42,7 @@ fi
 # 打包脚本现在产出 universal;旧构建目录没有 ARCH_LABEL 文件时才回退到 uname。
 ARCH_LABEL="$(cat build/ARCH_LABEL 2>/dev/null || uname -m)"
 FULL="build/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full.zip"
+FULL_DMG="build/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full.dmg"
 KIT="build/ClaudeSwitcher-$VERSION-installer-kit.zip"
 APP_BUNDLE="build/Claude 环境检查器.app"
 
@@ -61,7 +73,7 @@ fi
 echo ""
 echo "[2] 构建产物"
 MISSING=0
-for f in "$FULL" "$KIT" "$APP_BUNDLE/Contents/MacOS/ClaudeSwitcher"; do
+for f in "$FULL" "$FULL_DMG" "$KIT" "$APP_BUNDLE/Contents/MacOS/ClaudeSwitcher"; do
     if [ -e "$f" ]; then ok "$f"; else bad "缺少 $f"; MISSING=1; fi
 done
 # 只有产物缺失才提前退出;别让 [1] 的失败连带跳过所有内容检查,
@@ -193,6 +205,44 @@ for pair in "full:$FULL" "kit:$KIT"; do
     fi
 done
 rm -rf "$TMP"
+
+# ---- 7. 完整 DMG 必须能直接安装,且内容与 ZIP 同源 ----
+echo ""
+echo "[7] 完整安装 DMG"
+DMG_MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/claude-release-dmg.XXXXXX")
+if hdiutil attach -quiet -nobrowse -readonly -mountpoint "$DMG_MOUNT" "$FULL_DMG" >/dev/null 2>&1; then
+    DMG_PAYLOAD="$DMG_MOUNT/.claude-switcher-install"
+    if [ -x "$DMG_MOUNT/INSTALL.command" ]; then
+        ok "DMG 根目录 INSTALL.command 可执行"
+    else
+        bad "DMG 根目录缺少可执行的 INSTALL.command"
+    fi
+    if [ -f "$DMG_PAYLOAD/installer/install.command" ]; then
+        ok "DMG 隐藏安装内容完整"
+    else
+        bad "DMG 缺少 .claude-switcher-install/installer/install.command"
+    fi
+    DMG_CORE=$(shasum -a 256 "$DMG_PAYLOAD/core/claude-switch.sh" 2>/dev/null | awk '{print $1}')
+    if [ "$DMG_CORE" = "$HEAD_CORE" ]; then
+        ok "DMG 核心 ${DMG_CORE:0:12}… = HEAD"
+    else
+        bad "DMG 核心 ${DMG_CORE:-缺失} ≠ HEAD ${HEAD_CORE:0:12}…"
+    fi
+    DMG_APP_VER=$(plutil -extract CFBundleShortVersionString raw \
+        "$DMG_PAYLOAD/ClaudeSwitcher.app/Contents/Info.plist" 2>/dev/null)
+    if [ "$DMG_APP_VER" = "$VERSION" ]; then
+        ok "DMG 内 App 版本 = $VERSION"
+    else
+        bad "DMG 内 App 版本 = ${DMG_APP_VER:-读不到},期望 $VERSION"
+    fi
+    if ( cd "$DMG_PAYLOAD" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1 ); then
+        ok "DMG 隐藏内容 shasum -c 通过"
+    else
+        bad "DMG 隐藏内容 shasum -c 失败"
+    fi
+else
+    bad "完整 DMG 挂载失败"
+fi
 
 # ---- 结论 ----
 echo ""

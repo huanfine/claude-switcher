@@ -85,11 +85,11 @@
 
 ### 装到另一台机器：一个包搞定（推荐）
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.zip`，解压后**双击 `INSTALL.command`**，按提示确认代理组 / 地区、输入一次开机密码，桌面就出现「Claude 环境检查器」。
+从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，**无需解压**，再双击映像里醒目的 `INSTALL.command`，按提示确认代理组 / 地区、输入一次开机密码，桌面就出现「Claude 环境检查器」。不能打开 DMG 时，也可以用同版本 `*-macos-universal-full.zip`，解压后执行同样的 `INSTALL.command`。
 
-这一个包里已经带上编译好的 App、核心脚本、守护进程与安装器：**不用装 Xcode、不用挑包、不用再跑升级命令**。目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制） / python3 / 一个正在运行的代理客户端 / Claude 桌面版。App 是 ad-hoc 签名、未公证，首次被系统拦下时右键点 `INSTALL.command` →「打开」即可（它会顺手清掉下载带来的隔离属性）。
+这一个包里已经带上编译好的 App、核心脚本、守护进程与安装器：**不用装 Xcode、不用挑包、不用再跑升级命令**。目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制） / python3 / 一个正在运行的代理客户端 / Claude 桌面版。App 是 ad-hoc 签名、未公证，首次被系统拦下时右键点 `INSTALL.command` →「打开」即可（入口会尝试清掉下载带来的隔离属性）。
 
-> **只认 `INSTALL.command` 这一个入口。** 新版一体化包内所有文件名都是纯 ASCII，解压后根目录只有这一个 `.command`，不会出现乱码。macOS 自带的「归档实用工具」会把旧包里的中文名解成 `ä¸é®åè£.command` 之类，即使 zip 写了 UTF-8 标记也一样——那个文件点不开，也不是入口，**别双击、别在终端里粘贴它**。已经解压了带 `INSTALL.command` 的包无需重下，在该目录执行 `./INSTALL.command` 即可。详见包内 `README-INSTALL.txt`。
+> **只认 `INSTALL.command` 这一个入口。** DMG 打开后只显示安装入口和说明，完整安装内容放在隐藏目录，由入口直接调用，不需要先解压文件夹。ZIP 版所有文件名都是纯 ASCII，根目录同样只有这一个 `.command`。macOS 自带的「归档实用工具」会把旧包里的中文名解成 `ä¸é®åè£.command` 之类，即使 zip 写了 UTF-8 标记也一样——那个文件点不开，也不是入口，**别双击、别在终端里粘贴它**。已经解压了带 `INSTALL.command` 的包无需重下，在该目录执行 `./INSTALL.command` 即可。详见映像内或包内的 `README-INSTALL.txt`。
 
 **不要从旧上游 `YOURSJEYO/claude-switcher` 的 Release 下载**：那里的核心脚本不认识 `node-scan` / `slot-node`，装完点节点扫描会报「脚本执行失败（退出码 2）」。
 
@@ -118,8 +118,8 @@ shasum -a 256 -c SHA256SUMS-release.txt
 
 不确定时一律重跑一体化包，最省事也最不容易漏：
 
-1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.zip`。
-2. 解压后双击根目录的 `INSTALL.command`，按提示输入一次开机密码。安装器会覆盖桌面 App、核心脚本与守护进程，**不会删除账号槽位数据、快照或代理配置**。
+1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`。
+2. 双击打开映像，再双击根目录的 `INSTALL.command`，按提示输入一次开机密码；ZIP 版则解压后执行同一个入口。安装器会覆盖桌面 App、核心脚本与守护进程，**不会删除账号槽位数据、快照或代理配置**。
 3. 完全退出菜单栏的旧 App 再重新打开，确认两处版本：
 
 ```bash
@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA25
 
 App 版本号应与 Release 页面一致，核心脚本哈希应与 `SHA256SUMS` 那一行一致。**别照抄文档里写死的哈希**——核心脚本每次修复都会变。
 
-装好后再点一次「一键修复」。新界面会把「脚本压根没跑起来 / 修好了几项但收尾复测没过 / 这一项脚本本来就修不了」分开写清楚，不再一律显示「脚本执行失败」。若仍不行，在解压目录跑 `bash scripts/diagnose-fix.sh`，把桌面生成的 `claude-fix-diagnosis.txt` 发回来，里面有逐步 `FIX:` 输出和真实退出码。
+装好后再点一次「一键修复」。新界面会把「脚本压根没跑起来 / 修好了几项但收尾复测没过 / 这一项脚本本来就修不了」分开写清楚，不再一律显示「脚本执行失败」。若仍不行，下载同版本 `*-macos-universal-full.zip` 并解压，在该目录跑 `bash scripts/diagnose-fix.sh`，把桌面生成的 `claude-fix-diagnosis.txt` 发回来，里面有逐步 `FIX:` 输出和真实退出码。
 
 ### 从源码安装
 

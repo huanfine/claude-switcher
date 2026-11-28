@@ -1,8 +1,8 @@
 #!/bin/bash
 # Claude 环境检查器 - macOS 打包脚本（本地与 CI 共用）
 # 用法: bash scripts/package-macos.sh [版本号]
-# 产物: build/ClaudeSwitcher-<版本>-macos-<架构>.zip
-#       build/ClaudeSwitcher-<版本>-macos-<架构>.dmg
+# 产物: build/ClaudeSwitcher-<版本>-macos-universal-full.dmg / full.zip
+#       build/ClaudeSwitcher-<版本>-macos-universal-app-only.zip / .dmg
 #       build/ClaudeSwitcher-<版本>-installer-kit.zip
 set -euo pipefail
 
@@ -31,13 +31,14 @@ KIT_ZIP="$BUILD/ClaudeSwitcher-$VERSION-installer-kit.zip"
 # 一体化包:kit 的全部内容 + 编译好的 App + 双击即装的入口,别的机器只需这一个文件。
 FULL_NAME="ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full"
 FULL_ZIP="$BUILD/$FULL_NAME.zip"
+FULL_DMG="$BUILD/$FULL_NAME.dmg"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/claude-switcher-package.XXXXXX")"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
 mkdir -p "$BUILD"
-rm -rf "$APP" "$ZIP" "$DMG" "$KIT_ZIP" "$FULL_ZIP"
+rm -rf "$APP" "$ZIP" "$DMG" "$KIT_ZIP" "$FULL_ZIP" "$FULL_DMG"
 # 发布 workflow / release-check 读这个文件决定资产名,避免两边各写一份架构值。
 printf '%s\n' "$ARCH_LABEL" > "$BUILD/ARCH_LABEL"
 
@@ -162,15 +163,19 @@ ASCII_EOF
 cat > "$KIT_ROOT/README-INSTALL.txt" <<'ASCII_EOF'
 INSTALL - read this first / 先看这里
 
+下载的是 .dmg:双击打开磁盘映像,无需解压,再双击里面的 INSTALL.command。
+下载的是 .zip:先解压,再双击里面的 INSTALL.command。
+
 只认 INSTALL.command 这一个入口,双击它。
 首次被系统拦下:右键 -> 打开 -> 再点「打开」。
 按提示确认代理组 / 地区,输入一次开机密码,桌面出现「Claude 环境检查器」。
 
-Only double-click INSTALL.command. Ignore every other .command file in this
-folder, especially ones whose names look garbled (a...command) - they are from
-old packages and cannot be opened. Never paste a garbled name into a terminal.
+Only double-click INSTALL.command. If you downloaded a .dmg, open the image first;
+there is nothing to unzip. Ignore every other .command file in an old folder,
+especially ones whose names look garbled (a...command) - they cannot be opened.
+Never paste a garbled name into a terminal.
 
-包内已经带上编译好的 App、核心脚本、守护进程与安装器:
+一体化包(*-full.dmg / *-full.zip)已经带上编译好的 App、核心脚本、守护进程与安装器:
 不需要 Xcode、不需要另下别的包、不需要再跑升级命令。
 Needs macOS 13+, Apple Silicon or Intel, python3, a running proxy client, Claude desktop.
 
@@ -281,9 +286,33 @@ if [ -n "$NON_ASCII" ]; then
 fi
 python3 "$ROOT/scripts/make-zip.py" "$FULL_ROOT" "$FULL_ZIP" "$FULL_NAME"
 
+echo "==> 生成完整安装 DMG ($ARCH_LABEL, 无需解压)"
+FULL_DMG_STAGE="$WORK/full-dmg"
+PAYLOAD_DIR="$FULL_DMG_STAGE/.claude-switcher-install"
+mkdir -p "$FULL_DMG_STAGE"
+ditto "$FULL_ROOT" "$PAYLOAD_DIR"
+cp "$FULL_ROOT/README-INSTALL.txt" "$FULL_DMG_STAGE/README-INSTALL.txt"
+cat > "$FULL_DMG_STAGE/INSTALL.command" <<'DMG_ASCII_EOF'
+#!/bin/bash
+# DMG 里只露这一个入口;完整安装内容放在隐藏目录,避免用户先解压再找文件。
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PAYLOAD="$HERE/.claude-switcher-install"
+if [ ! -f "$PAYLOAD/installer/install.command" ]; then
+    echo "✗ 安装内容不完整:请重新下载完整的 .dmg 文件。"
+    exit 1
+fi
+xattr -dr com.apple.quarantine "$PAYLOAD" 2>/dev/null || true
+exec bash "$PAYLOAD/installer/install.command"
+DMG_ASCII_EOF
+chmod +x "$FULL_DMG_STAGE/INSTALL.command"
+[ -x "$PAYLOAD_DIR/ClaudeSwitcher.app/Contents/MacOS/ClaudeSwitcher" ] \
+    || { echo "✗ 完整 DMG 缺少随包 App" >&2; exit 1; }
+hdiutil create -quiet -volname "$APP_NAME" \
+    -srcfolder "$FULL_DMG_STAGE" -ov -format UDZO "$FULL_DMG" >/dev/null
+
 echo ""
 echo "✓ 打包完成:"
-for FILE in "$FULL_ZIP" "$ZIP" "$DMG" "$KIT_ZIP"; do
+for FILE in "$FULL_ZIP" "$FULL_DMG" "$ZIP" "$DMG" "$KIT_ZIP"; do
     [ -f "$FILE" ] || { echo "✗ 缺少产物 $FILE" >&2; exit 1; }
     printf '  %-58s %8s\n' "$(basename "$FILE")" "$(du -h "$FILE" | cut -f1)"
 done
