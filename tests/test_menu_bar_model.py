@@ -53,6 +53,12 @@ SCENARIOS = (
     # 非首轮不补、手动重查撤销挂着的补查
     "startup_race_schedules_retry", "startup_race_needs_core_ok",
     "startup_race_manual_refresh_cancels",
+    # 完整包：首次安装、同版跳过、旧核心同步，以及 payload 校验失败。
+    "bundled_installer_runs_on_first_launch", "bundled_installer_failure_is_actionable",
+    "bundled_installer_rejects_tampered_payload", "existing_core_skips_bundled_installer",
+    "existing_old_core_sync_failure_is_actionable",
+    # 完整包升级不能把新 App 留在旧核心上
+    "existing_old_core_syncs_from_bundled_payload",
 )
 
 

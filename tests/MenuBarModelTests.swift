@@ -191,21 +191,25 @@ private final class Fixture {
         return model
     }
 
-    func installerPayload(succeeds: Bool = true, tamper: Bool = false) throws -> URL {
+    func installerPayload(succeeds: Bool = true, tamper: Bool = false, target: URL? = nil) throws -> URL {
         let payload = root.appendingPathComponent("InstallerPayload")
         let installer = payload.appendingPathComponent("installer/install.command")
+        let bundledCore = payload.appendingPathComponent("core/claude-switch.sh")
         try FileManager.default.createDirectory(at: installer.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        let target = root.appendingPathComponent("installed-core.sh").path
-        let source = core.path
+        try FileManager.default.createDirectory(at: bundledCore.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: core, to: bundledCore)
+        let destination = target ?? root.appendingPathComponent("installed-core.sh")
         var body = "#!/bin/bash\nprintf '%s\\n' \"$*\" > '\(root.path)/installer-args'\n"
         body += succeeds
-            ? "cp '\(source)' '\(target)'\nchmod +x '\(target)'\necho 'INSTALL_OK'\n"
+            ? "cp '\(bundledCore.path)' '\(destination.path)'\nchmod +x '\(destination.path)'\necho 'INSTALL_OK'\n"
             : "echo 'INSTALL_FAILED' >&2\nexit 1\n"
         try body.write(to: installer, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installer.path)
         let digest = try Self.sha256(installer)
-        try "\(digest)  installer/install.command\n"
+        let coreDigest = try Self.sha256(bundledCore)
+        try "\(digest)  installer/install.command\n\(coreDigest)  core/claude-switch.sh\n"
             .write(to: payload.appendingPathComponent("SHA256SUMS"), atomically: true, encoding: .utf8)
         if tamper {
             try "#!/bin/bash\ntouch '\(root.path)/tampered-installer-ran'\n"
@@ -289,6 +293,31 @@ struct MenuBarModelTests {
                 try expect(vm.banner.contains("校验失败"), "应明确提示内嵌安装内容校验失败，实际 \(vm.banner)")
                 try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("tampered-installer-ran").path),
                            "被篡改的安装器不得执行")
+            case "existing_old_core_syncs_from_bundled_payload":
+                let payload = try f.installerPayload(target: f.core)
+                try f.write("fake-core.sh", "#!/bin/bash\necho OLD_CORE\n")
+                let vm = f.vm(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                let args = (try? String(contentsOf: f.root.appendingPathComponent("installer-args"),
+                                       encoding: .utf8)) ?? ""
+                try expect(args.trimmingCharacters(in: .whitespacesAndNewlines) == "--from-app --core-only",
+                           "旧核心必须走无管理员权限的同步模式，实际 \(args)")
+                let synced = try String(contentsOf: f.core, encoding: .utf8)
+                try expect(synced.contains("checkdetail"), "同步后必须使用包内新核心")
+                try expect(vm.phase == .ready, "同步成功应继续检查，实际 \(vm.phase)")
+            case "existing_old_core_sync_failure_is_actionable":
+                let payload = try f.installerPayload(succeeds: false, target: f.core)
+                try f.write("fake-core.sh", "#!/bin/bash\necho OLD_CORE\n")
+                let vm = f.vm(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                try expect(!vm.coreMissing && vm.phase == .failed,
+                           "同步失败不能把仍存在的旧核心说成未安装")
+                try expect(vm.banner.contains("同步失败") && vm.banner.contains("INSTALL_FAILED"),
+                           "应明确提示核心同步失败及原因，实际 \(vm.banner)")
+                let unchanged = try String(contentsOf: f.core, encoding: .utf8)
+                try expect(unchanged.contains("OLD_CORE"), "同步失败必须保留旧核心")
             case "existing_core_skips_bundled_installer":
                 let payload = try f.installerPayload()
                 let vm = f.vm(installer: payload)

@@ -155,8 +155,11 @@ requirement.**
 
 The target needs macOS 13+, Apple Silicon or Intel (universal binary), python3, a
 running proxy client, and the Claude desktop app; the current egress must not be CN.
-The app and core/daemons come from the same release. An existing core is not
-reinstalled, and account slots, snapshots, and proxy settings are never deleted.
+The app and core/daemons come from the same release. A missing core is installed
+automatically; an existing core with different contents is synchronized from the
+embedded payload; an identical core is left untouched. Core-only synchronization
+replaces the core, STUN probe, and version marker without administrator privileges
+and never deletes account slots, snapshots, environment settings, or proxy settings.
 
 The app is ad-hoc signed and not notarized. If Gatekeeper blocks the first launch,
 right-click the app → Open → confirm. If installation cannot identify a Clash Verge
@@ -173,7 +176,8 @@ shasum -a 256 -c SHA256SUMS-release.txt
 
 Other packages are for special cases: `*-installer-kit.zip` (build from source or
 choose a proxy group interactively), `*-app-only.dmg` / `.zip` (the same
-self-contained app; it installs the core only when missing), and
+self-contained app; it installs a missing core and synchronizes an older core,
+while skipping an identical one), and
 `scripts/upgrade-core.sh` (upgrade a stale core in place). Pushing a `v*` tag
 triggers the release workflow to rebuild and publish every package.
 
@@ -186,8 +190,10 @@ triggers the release workflow to rebuild and publish every package.
 1. Download `*-macos-universal-full.dmg` from the
    [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
 2. Drag the new app into Applications to replace the old one. Fully quit the old
-   menu-bar app and reopen it. An existing core is left in place; follow the UI's
-   core-version guidance if only one half needs upgrading.
+   menu-bar app and reopen it. The app verifies its embedded payload, installs a
+   missing core, and synchronizes an older core without administrator privileges.
+   An identical core is skipped, and daemons are not reinstalled during core-only
+   synchronization.
 3. Verify the app version and core hash:
 
 ```bash
@@ -234,8 +240,10 @@ For Windows, see [`windows/README.md`](windows/README.md); for Linux, see
 ## New UI + old core script
 
 The `*-app-only.zip` / `*.dmg` artifacts are also self-contained: they install the
-matching core when it is missing, but leave an existing older core untouched.
-Scanning for nodes then fails with
+matching core when it is missing and synchronize an existing older core after
+verifying the embedded payload. If synchronization fails, the app preserves the
+old core and shows the reason. If the following message still appears after launch,
+the running app has no embedded payload or core synchronization did not succeed:
 `脚本执行失败（退出码 2）` followed by an old `用法: claude-switch.sh ...` usage
 line. If that line has no `node-scan` / `slot-node`, the core script is stale.
 
@@ -297,8 +305,8 @@ no longer deducted from the score.
 If the app **still** says "datacenter / type unknown" after upgrading, check the
 core script, not the app: every verdict in the UI comes from
 `~/.local/bin/claude-switch.sh`, and the app implements none of the type logic
-itself. An `*-app-only.*` package installs the matching core only when the core
-is missing; an existing older core is left untouched. Compare
+itself. An `*-app-only.*` package installs a missing core and synchronizes an
+existing older core automatically. Compare
 `shasum -a 256 ~/.local/bin/claude-switch.sh` against `SHA256SUMS` and, if they
 differ, run
 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)`.

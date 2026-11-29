@@ -89,7 +89,7 @@
 
 不能打开 DMG 时，下载同版本 `*-macos-universal-full.zip`，解压后同样把 App 拖入「应用程序」。**不需要双击命令、不需要解压隐藏目录、不需要另装 installer-kit、不需要 Xcode。**
 
-目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制） / python3 / 一个正在运行的代理客户端 / Claude 桌面版，且当前出口不能是 CN。App 与核心、守护处于同一发布版本；已有核心时不会重复安装，也不会删除账号槽位、快照或代理配置。
+目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制）/ python3 / 一个正在运行的代理客户端 / Claude 桌面版，且当前出口不能是 CN。App 与核心、守护处于同一发布版本；核心缺失时会自动安装，已有核心但内容与包内版本不同时会自动同步，完全相同则跳过。同步只替换核心、STUN 探针和版本标记，不需要管理员权限，也不会删除账号槽位、快照、环境配置或代理配置。
 
 > App 是 ad-hoc 签名、未公证。首次被 Gatekeeper 拦截时，右键点 App →「打开」→ 再确认一次。若安装时未识别到 Clash Verge `select` 代理组，或检测到多个组，App 不会猜测应使用哪一个；请改用 `*-installer-kit.zip` 根目录的 `INSTALL.command` 手动指定。
 
@@ -108,7 +108,7 @@ shasum -a 256 -c SHA256SUMS-release.txt
 | 文件 | 什么时候用 |
 | --- | --- |
 | `*-installer-kit.zip` | 从源码自己编译（需 Xcode），或手动指定多个代理组中的 Claude 专用组 |
-| `*-app-only.dmg` / `.zip` | 同样是自包含 App；已有核心时只换界面，核心缺失时也会自动安装 |
+| `*-app-only.dmg` / `.zip` | 同样是自包含 App；核心缺失时自动安装，已有旧核心时自动同步，完全相同则跳过 |
 | `scripts/upgrade-core.sh` | 旧机器只升级核心，不碰账号数据 |
 | `*-windows.zip` / `*-linux.tar.gz` | Windows / Linux Beta |
 
@@ -119,7 +119,7 @@ shasum -a 256 -c SHA256SUMS-release.txt
 推荐直接换用自包含 App：
 
 1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`。
-2. 将新 App 拖入「应用程序」覆盖旧版；完全退出菜单栏旧 App 后重新打开。已有核心时不会重装守护，只需按界面提示处理核心版本差异。
+2. 将新 App 拖入「应用程序」覆盖旧版；完全退出菜单栏旧 App 后重新打开。App 会先校验内嵌组件：核心缺失时自动安装，已有旧核心时自动同步为包内版本，完全一致则跳过。仅同步核心不会重装守护，也不会要求管理员密码。
 3. 核对 App 版本与 Release 一致；核心哈希应与在线 `SHA256SUMS` 一致：
 
 ```bash
@@ -146,7 +146,7 @@ Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README
 
 ## 新界面 + 旧核心脚本（扫描报「退出码 2」）
 
-`*-app-only.zip` / `*.dmg` 也是自包含 App：**核心缺失时会自动安装同版核心；已有旧核心时只换界面，不会自动覆盖旧核心**。这时候点节点扫描会看到：
+`*-app-only.zip` / `*.dmg` 也是自包含 App：**核心缺失时会自动安装同版核心；已有旧核心时会先校验内嵌组件，再自动同步为同版核心**。同步失败时 App 会保留旧核心并显示失败原因。如果仍在启动后看到下面的提示，说明当前运行的是不带内嵌组件的旧 App，或核心同步没有成功：
 
 ```
 扫描失败：脚本执行失败（退出码 2）

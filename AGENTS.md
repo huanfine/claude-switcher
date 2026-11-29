@@ -163,8 +163,9 @@
 
 ## 界面与核心的版本契约（新 App + 旧脚本）
 
-`*-app-only.*` 只换 App，`installer-kit` 才带核心脚本、守护与安装器。所以「新版界面 + v1.7.1 一带旧核心」是可复现的常态，不是个例：旧核心不认识 `node-scan` / `slot-node`，甩一行老 `用法:` 后以退出码 2 退出。
+`*-full.*` 与 `*-app-only.*` 都是自包含 App，内嵌核心脚本、STUN 探针、守护、安装器与独立 `SHA256SUMS`。启动时先校验内嵌 payload：核心缺失走完整 `--from-app` 安装；已安装核心与包内版本不同走 `--from-app --core-only` 同步；完全相同才跳过。**不能只看核心文件是否可读**——旧核心可读但缺少新命令时，继续调用它会把升级问题伪装成功能故障（DNS 泄露修复未执行就是这样发生的）。
 
+- `--core-only` 只能与 `--from-app` 一起使用：离线、无管理员授权、不重启 Clash、不重装守护、不跑安装器自检；校验候选核心 `bash -n` 后原子替换核心/STUN/版本标记，失败恢复旧文件，保留 `env.json`、账号与代理配置。App 同步成功后仍必须走正常 `checkdetail`，不能用同步成功代替环境检查。
 - App 侧 `VM.isStaleCore(_:)` 只认「退出码 2 + 老 usage / 未知命令」这个组合，普通扫描失败不能误判成版本问题；命中后 `coreOutdated` 置位、节点面板显示人话原因和**可复制**的升级命令，`NodeScanSheet` 也带一个复制按钮。`VM.upgradeCoreCommand` 是这条命令的唯一来源，README 与测试都引它，别在多个地方手抄 URL。
 - 升级走 `scripts/upgrade-core.sh`，唯一对外入口是 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)`：旧版 `self_update` 写死原上游 `YOURSJEYO/claude-switcher`，**不能**指望用户跑 `update` 自愈。脚本从本仓库 `main` 拉 `core/claude-switch.sh` + `SHA256SUMS`，校验哈希、`bash -n`、备份旧脚本、`_support env-migrate` 迁移环境配置、落盘后跑 `help` / `status` 自检；单一 `EXIT` trap + `DONE` 成功标记保证任一步失败都从备份回滚。别用 `ERR` trap —— `die` 走 `exit 1` 时它不触发。
 - **旧核心不能阻断切账号**：`optimizeNodeForSwitch` 里扫描失败仍 `done(true)`，只是把「核心脚本过旧，未扫描节点」写进回执。版本错配时把人卡在旧账号上，比跳过节点优化更糟。

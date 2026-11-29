@@ -945,11 +945,6 @@ final class VM: ObservableObject {
         loadIncidents()
         loadRTT()
         loadUpdateRollback()
-        if !coreAvailable() {
-            isBusy = true
-            installBundledCore { _ in self.isBusy = false }
-            return
-        }
         isBusy = true
         checkEnvironment { _ in self.isBusy = false }
     }
@@ -1222,6 +1217,23 @@ final class VM: ObservableObject {
         FileManager.default.isReadableFile(atPath: core)
     }
 
+    private func coreNeedsSync() -> Bool {
+        guard let installer,
+              let bundled = try? Data(contentsOf: installer.appendingPathComponent("core/claude-switch.sh")),
+              let installed = try? Data(contentsOf: URL(fileURLWithPath: core)) else { return false }
+        return installed != bundled
+    }
+
+    private func prepareCore(done: @escaping (Bool) -> Void) {
+        if !coreAvailable() {
+            installBundledCore(done: done)
+        } else if coreNeedsSync() {
+            installBundledCore(coreOnly: true, done: done)
+        } else {
+            done(true)
+        }
+    }
+
     private func markCoreMissing() {
         coreMissing = true
         installing = false
@@ -1238,9 +1250,24 @@ final class VM: ObservableObject {
         }
     }
 
-    private func failBundledInstall(_ message: String, done: @escaping (Bool) -> Void) {
-        markCoreMissing()
-        banner = message
+    private func failBundledInstall(_ message: String, coreOnly: Bool = false,
+                                    done: @escaping (Bool) -> Void) {
+        if coreOnly && coreAvailable() {
+            coreMissing = false
+            installing = false
+            bootstrapInFlight = false
+            installMessage = ""
+            phase = .failed
+            lastCheckSummary = "核心同步失败"
+            banner = message
+            for i in rows.indices {
+                rows[i].state = .fail
+                rows[i].detail = "核心同步失败"
+            }
+        } else {
+            markCoreMissing()
+            banner = message
+        }
         done(false)
     }
 
@@ -1249,7 +1276,7 @@ final class VM: ObservableObject {
         refresh()
     }
 
-    private func installBundledCore(done: @escaping (Bool) -> Void) {
+    private func installBundledCore(coreOnly: Bool = false, done: @escaping (Bool) -> Void) {
         guard !bootstrapInFlight else { done(false); return }
         guard let installer else {
             markCoreMissing()
@@ -1260,25 +1287,27 @@ final class VM: ObservableObject {
         let sums = installer.appendingPathComponent("SHA256SUMS")
         guard FileManager.default.isExecutableFile(atPath: script.path),
               FileManager.default.isReadableFile(atPath: sums.path) else {
-            failBundledInstall("内嵌安装内容不完整，请重新下载完整安装包。", done: done)
+            failBundledInstall("内嵌安装内容不完整，请重新下载完整安装包。", coreOnly: coreOnly, done: done)
             return
         }
 
         bootstrapInFlight = true
         installing = true
-        coreMissing = true
+        coreMissing = !coreAvailable()
         phase = .checking
-        lastCheckSummary = "安装系统组件"
+        lastCheckSummary = coreOnly ? "同步系统组件" : "安装系统组件"
         banner = ""
         installMessage = "正在校验内嵌安装内容…"
         runCommand("/usr/bin/shasum", ["-a", "256", "-c", "SHA256SUMS"],
                    timeout: 30, directory: installer) { result in
             guard result.succeeded else {
-                self.failBundledInstall("内嵌安装内容校验失败，已停止安装；请重新下载完整安装包。", done: done)
+                self.failBundledInstall("内嵌安装内容校验失败，已停止安装；请重新下载完整安装包。",
+                                        coreOnly: coreOnly, done: done)
                 return
             }
-            self.installMessage = "正在安装核心脚本与系统守护…"
-            self.runCommand("/bin/bash", [script.path, "--from-app"], timeout: self.installTimeout,
+            self.installMessage = coreOnly ? "正在同步核心脚本…" : "正在安装核心脚本与系统守护…"
+            let arguments = coreOnly ? ["--from-app", "--core-only"] : ["--from-app"]
+            self.runCommand("/bin/bash", [script.path] + arguments, timeout: self.installTimeout,
                             onLine: { line in
                 let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
@@ -1286,11 +1315,15 @@ final class VM: ObservableObject {
             }) { installed in
                 guard installed.succeeded else {
                     let detail = installed.output.split(separator: "\n").last.map(String.init) ?? "未知错误"
-                    self.failBundledInstall("系统组件安装失败：\(detail)", done: done)
+                    let prefix = coreOnly ? "核心同步失败" : "系统组件安装失败"
+                    self.failBundledInstall("\(prefix)：\(detail)", coreOnly: coreOnly, done: done)
                     return
                 }
                 guard self.coreAvailable() else {
-                    self.failBundledInstall("系统组件安装失败：安装器已结束，但核心脚本仍不存在。", done: done)
+                    let message = coreOnly
+                        ? "核心同步失败：安装器已结束，但核心脚本仍不可用。"
+                        : "系统组件安装失败：安装器已结束，但核心脚本仍不存在。"
+                    self.failBundledInstall(message, coreOnly: coreOnly, done: done)
                     return
                 }
                 self.installing = false
@@ -1386,40 +1419,39 @@ final class VM: ObservableObject {
     #endif
 
     private func checkEnvironment(done: @escaping (Bool) -> Void) {
-        if !coreAvailable() {
-            installBundledCore(done: done)
-            return
-        }
-        coreMissing = false
-        phase = .checking
-        lastCheckSummary = "检查中"
-        banner = ""
-        note = ""
-        // 新的一轮检查开始,上一轮修复回执就该退场了。
-        fixStates = [:]
-        // 保留上一轮结果,只标记「这一轮还没回来」。清空的话,16 行会先集体
-        // 变灰、行高骤降、窗口跟着抽一下,再一行行长回来 —— 这就是「不直觉」。
-        rechecking = Set(rows.map(\.name))
-        // 新核心优先给 JSON;旧核心要么忽略参数继续吐文本,要么以退出码 2
-        // 甩 usage。前者直接复用同一份输出，后者才补跑一次文本命令。
-        run(["checkdetail", "--json"], timeout: checkTimeout, onLine: { [weak self] line in
-            self?.preview(line)
-        }) { result in
-            if result.succeeded, let report = Self.parseCheckReport(result.output) {
-                self.apply(report: report, done: done)
-                return
-            }
-            if !result.succeeded, Self.isStaleCheckDetail(result.output) {
-                self.run(["checkdetail"], timeout: self.checkTimeout, onLine: { line in
-                    self.preview(line)
-                }) { fallback in
-                    self.finishTextCheck(fallback, done: done)
+        prepareCore { ready in
+            guard ready else { done(false); return }
+            self.coreMissing = false
+            self.phase = .checking
+            self.lastCheckSummary = "检查中"
+            self.banner = ""
+            self.note = ""
+            // 新的一轮检查开始,上一轮修复回执就该退场了。
+            self.fixStates = [:]
+            // 保留上一轮结果,只标记「这一轮还没回来」。清空的话,16 行会先集体
+            // 变灰、行高骤降、窗口跟着抽一下,再一行行长回来 —— 这就是「不直觉」。
+            self.rechecking = Set(self.rows.map(\.name))
+            // 新核心优先给 JSON;旧核心要么忽略参数继续吐文本,要么以退出码 2
+            // 甩 usage。前者直接复用同一份输出，后者才补跑一次文本命令。
+            self.run(["checkdetail", "--json"], timeout: self.checkTimeout, onLine: { line in
+                self.preview(line)
+            }) { result in
+                if result.succeeded, let report = Self.parseCheckReport(result.output) {
+                    self.apply(report: report, done: done)
+                    return
                 }
-                return
+                if !result.succeeded, Self.isStaleCheckDetail(result.output) {
+                    self.run(["checkdetail"], timeout: self.checkTimeout, onLine: { line in
+                        self.preview(line)
+                    }) { fallback in
+                        self.finishTextCheck(fallback, done: done)
+                    }
+                    return
+                }
+                // 旧核心忽略 --json 时输出仍是文本；JSON 解析失败不等于检查失败，
+                // 真正失败由 result.succeeded 和逐行状态决定。
+                self.finishTextCheck(result, done: done)
             }
-            // 旧核心忽略 --json 时输出仍是文本；JSON 解析失败不等于检查失败，
-            // 真正失败由 result.succeeded 和逐行状态决定。
-            self.finishTextCheck(result, done: done)
         }
     }
 

@@ -1,11 +1,20 @@
 #!/bin/bash
 # Claude 切换器 - 通用安装程序 (macOS)
 FROM_APP=0
-case "${1:-}" in
-    --from-app) FROM_APP=1; shift ;;
-esac
-if [ "$#" -ne 0 ]; then
-    echo "用法: $0 [--from-app]" >&2
+CORE_ONLY=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --from-app) FROM_APP=1 ;;
+        --core-only) CORE_ONLY=1 ;;
+        *)
+            echo "用法: $0 [--from-app [--core-only]]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+if [ "$CORE_ONLY" -eq 1 ] && [ "$FROM_APP" -ne 1 ]; then
+    echo "--core-only 必须与 --from-app 一起使用" >&2
     exit 2
 fi
 [ "$FROM_APP" -eq 1 ] && FORCE=""
@@ -28,6 +37,66 @@ esac
 [ "${#APP_VERSION}" -le 40 ] || APP_VERSION="0.0.0-dev"
 H="$HOME"
 NEW_CORE_INSTALLED=0
+if [ "$CORE_ONLY" -eq 1 ]; then
+    CORE_TARGET="$H/.local/bin/claude-switch.sh"
+    STUN_TARGET="$H/.claude-switcher/stun-probe.py"
+    VERSION_TARGET="$H/.claude-switcher/version.txt"
+    if [ ! -f "$REPO/core/claude-switch.sh" ] || [ ! -f "$REPO/core/stun-probe.py" ]; then
+        echo "内嵌核心文件不完整，已停止同步。" >&2
+        exit 1
+    fi
+    if [ ! -f "$CORE_TARGET" ]; then
+        echo "现有核心脚本缺失，已停止仅同步模式。" >&2
+        exit 1
+    fi
+    if ! /bin/bash -n "$REPO/core/claude-switch.sh"; then
+        echo "内嵌核心脚本语法检查未通过，已保留现有核心。" >&2
+        exit 1
+    fi
+    mkdir -p "$H/.local/bin" "$H/.claude-switcher" || exit 1
+    chmod 700 "$H/.claude-switcher" || exit 1
+    CORE_STAGE=$(mktemp -d "$H/.local/bin/.core-sync.XXXXXX") || exit 1
+    STATE_STAGE=$(mktemp -d "$H/.claude-switcher/.core-sync.XXXXXX") || exit 1
+    BACKUP_DIR=$(mktemp -d "$H/.claude-switcher/.core-backup.XXXXXX") || exit 1
+    CORE_CHANGED=0 STUN_CHANGED=0 VERSION_CHANGED=0
+    STUN_EXISTED=0 VERSION_EXISTED=0
+    [ -e "$STUN_TARGET" ] && STUN_EXISTED=1
+    [ -e "$VERSION_TARGET" ] && VERSION_EXISTED=1
+    rollback_core_only() {
+        status=$?
+        trap - EXIT
+        if [ "$status" -ne 0 ]; then
+            if [ "$CORE_CHANGED" -eq 1 ]; then mv -f "$BACKUP_DIR/core" "$CORE_TARGET"; fi
+            if [ "$STUN_CHANGED" -eq 1 ]; then
+                if [ "$STUN_EXISTED" -eq 1 ]; then mv -f "$BACKUP_DIR/stun" "$STUN_TARGET"; else rm -f "$STUN_TARGET"; fi
+            fi
+            if [ "$VERSION_CHANGED" -eq 1 ]; then
+                if [ "$VERSION_EXISTED" -eq 1 ]; then mv -f "$BACKUP_DIR/version" "$VERSION_TARGET"; else rm -f "$VERSION_TARGET"; fi
+            fi
+            echo "核心同步失败，已恢复同步前文件。" >&2
+        fi
+        rm -rf "$CORE_STAGE" "$STATE_STAGE" "$BACKUP_DIR"
+        exit "$status"
+    }
+    trap rollback_core_only EXIT
+    cp "$CORE_TARGET" "$BACKUP_DIR/core" || exit 1
+    if [ "$STUN_EXISTED" -eq 1 ]; then cp -p "$STUN_TARGET" "$BACKUP_DIR/stun" || exit 1; fi
+    if [ "$VERSION_EXISTED" -eq 1 ]; then cp -p "$VERSION_TARGET" "$BACKUP_DIR/version" || exit 1; fi
+    cp "$REPO/core/claude-switch.sh" "$CORE_STAGE/claude-switch.sh" || exit 1
+    cp "$REPO/core/stun-probe.py" "$STATE_STAGE/stun-probe.py" || exit 1
+    printf '%s\n' "$APP_VERSION" > "$STATE_STAGE/version.txt" || exit 1
+    chmod 755 "$CORE_STAGE/claude-switch.sh" || exit 1
+    chmod 644 "$STATE_STAGE/stun-probe.py" || exit 1
+    chmod 600 "$STATE_STAGE/version.txt" || exit 1
+    mv -f "$STATE_STAGE/version.txt" "$VERSION_TARGET" || exit 1
+    VERSION_CHANGED=1
+    mv -f "$STATE_STAGE/stun-probe.py" "$STUN_TARGET" || exit 1
+    STUN_CHANGED=1
+    mv -f "$CORE_STAGE/claude-switch.sh" "$CORE_TARGET" || exit 1
+    CORE_CHANGED=1
+    echo "核心脚本已同步 ($APP_VERSION)"
+    exit 0
+fi
 cleanup_app_install() {
     status=$?
     if [ "$FROM_APP" -eq 1 ] && [ "$NEW_CORE_INSTALLED" -eq 1 ] && [ "$status" -ne 0 ]; then

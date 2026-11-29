@@ -54,7 +54,7 @@ class AppBootstrapInstallerTests(unittest.TestCase):
         bindir = tmp / "bin"
         bindir.mkdir()
         scripts = {
-            "curl": f"#!/bin/bash\nprintf '%s\\n200\\n' '{{\"country\":\"{geo}\",\"timezone\":\"America/New_York\"}}'\n",
+            "curl": f"#!/bin/bash\ntouch \"$FAKE_CURL_MARKER\"\nprintf '%s\\n200\\n' '{{\"country\":\"{geo}\",\"timezone\":\"America/New_York\"}}'\n",
             "swiftc": "#!/bin/bash\ntouch \"$FAKE_SWIFTC_MARKER\"\nexit 99\n",
             "pkill": "#!/bin/bash\ntouch \"$FAKE_PKILL_MARKER\"\nexit 0\n",
             "sudo": "#!/bin/bash\nprintf '%s\\n' \"$*\" > \"$FAKE_ROOT_CALL\"\nexit 0\n",
@@ -69,7 +69,8 @@ class AppBootstrapInstallerTests(unittest.TestCase):
             path.chmod(0o755)
         return bindir
 
-    def _run(self, tmp: Path, repo: Path, home: Path, bindir: Path, *, dryrun: bool) -> subprocess.CompletedProcess:
+    def _run(self, tmp: Path, repo: Path, home: Path, bindir: Path, *, dryrun: bool,
+             extra_args: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env.update({
             "HOME": str(home),
@@ -77,6 +78,7 @@ class AppBootstrapInstallerTests(unittest.TestCase):
             "FAKE_SWIFTC_MARKER": str(tmp / "swiftc-called"),
             "FAKE_PKILL_MARKER": str(tmp / "pkill-called"),
             "FAKE_ROOT_CALL": str(tmp / "root-call"),
+            "FAKE_CURL_MARKER": str(tmp / "curl-called"),
         })
         env.pop("FORCE", None)
         if dryrun:
@@ -91,7 +93,7 @@ class AppBootstrapInstallerTests(unittest.TestCase):
             encoding="utf-8",
         )
         return subprocess.run(
-            ["bash", str(runner), "--from-app"],
+            ["bash", str(runner), "--from-app", *extra_args],
             capture_output=True, text=True, stdin=subprocess.DEVNULL,
             env=env, timeout=60,
         )
@@ -130,6 +132,48 @@ class AppBootstrapInstallerTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertFalse((home / ".local/bin/claude-switch.sh").exists())
             self.assertFalse((home / ".claude-switcher/version.txt").exists())
+
+    def test_from_app_core_only_updates_existing_core_without_admin_or_network(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo, home = self._repo(tmp)
+            bindir = self._bin(tmp)
+            target = home / ".local/bin/claude-switch.sh"
+            target.parent.mkdir(parents=True)
+            target.write_text("#!/bin/bash\necho OLD_CORE\n", encoding="utf-8")
+            env_file = home / ".claude-switcher/env.json"
+            env_file.parent.mkdir(parents=True)
+            env_file.write_text('{"country":"JP"}\n', encoding="utf-8")
+            proc = self._run(tmp, repo, home, bindir, dryrun=False, extra_args=("--core-only",))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(target.read_text(encoding="utf-8"),
+                             (repo / "core/claude-switch.sh").read_text(encoding="utf-8"))
+            self.assertEqual(env_file.read_text(encoding="utf-8"), '{"country":"JP"}\n')
+            self.assertEqual((home / ".claude-switcher/version.txt").read_text(encoding="utf-8"),
+                             "9.9-test\n")
+            self.assertFalse((tmp / "root-call").exists(), "仅同步核心不能要求管理员权限")
+            self.assertFalse((tmp / "curl-called").exists(), "仅同步核心不能重新探测地区")
+            self.assertFalse((tmp / "swiftc-called").exists(), "仅同步核心不能编译 App")
+            self.assertNotIn("自检结果", proc.stdout)
+
+    def test_from_app_core_only_keeps_old_core_when_candidate_is_invalid(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo, home = self._repo(tmp)
+            bindir = self._bin(tmp)
+            target = home / ".local/bin/claude-switch.sh"
+            target.parent.mkdir(parents=True)
+            old = "#!/bin/bash\necho OLD_CORE\n"
+            target.write_text(old, encoding="utf-8")
+            (repo / "core/claude-switch.sh").write_text("#!/bin/bash\nif then\n", encoding="utf-8")
+            proc = self._run(tmp, repo, home, bindir, dryrun=False, extra_args=("--core-only",))
+            output = proc.stdout + proc.stderr
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("语法检查未通过", output)
+            self.assertNotIn("用法:", output)
+            self.assertEqual(target.read_text(encoding="utf-8"), old)
+            self.assertFalse((tmp / "root-call").exists())
+            self.assertFalse((tmp / "curl-called").exists())
 
     def test_from_app_missing_proxy_group_points_to_interactive_kit(self):
         with tempfile.TemporaryDirectory() as td:
