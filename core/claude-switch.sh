@@ -7034,6 +7034,35 @@ app_self_update() {
     return 0
 }
 
+update_check() {
+    local core_out app_out core_state app_state available=0 rc=0
+    if core_out=$(self_update --check 2>&1); then
+        case "$core_out" in
+            *"INFO:发现新版本"*) core_state=available; available=1 ;;
+            *"OK:已是最新版本"*) core_state=current ;;
+            *) core_state=error; rc=1 ;;
+        esac
+    else
+        core_state=error; rc=1
+    fi
+    [ -z "$core_out" ] || printf '%s\n' "$core_out"
+
+    if app_out=$(app_self_update "" "--check" 2>&1); then
+        case "$app_out" in
+            *"INFO:App 有更新"*) app_state=available; available=1 ;;
+            *"OK:App 已是最新"*) app_state=current ;;
+            *"SKIP:"*) app_state=skipped ;;
+            *) app_state=error; rc=1 ;;
+        esac
+    else
+        app_state=error; rc=1
+    fi
+    [ -z "$app_out" ] || printf '%s\n' "$app_out"
+    printf 'CORE_UPDATE=%s\nAPP_UPDATE=%s\nUPDATE_AVAILABLE=%s\n' \
+        "$core_state" "$app_state" "$available"
+    return "$rc"
+}
+
 # 账号快照加密导出/导入(macOS):AES-256 加密 DMG,密码只经 stdin 传递
 # 一次性隔离浏览器:独立临时 profile,禁用非代理 UDP,关闭后销毁;URL 仅允许 http/https
 # Claude Code CLI 体检:只读检测安装方式/版本/多份安装冲突,不执行卸载或重装
@@ -8647,7 +8676,7 @@ help() {
 
 维护
   update               更新核心脚本(校验 SHA256,自检失败自动回滚)
-  update-check         只检查有没有新版本,不写入(核心 + App 一起报)
+  update-check         只检查核心与 App 有没有新版本,不替换运行工件
   update-app [--check] 更新 App 界面(release 通道):下载校验后原子换装,
                        失败自动回滚;连续两轮失败会熔断停用自动通道,
                        手动执行成功即解除;不打断正在运行的窗口
@@ -8795,7 +8824,7 @@ case "$operation" in
             rc=$?
             exit "$rc"
         fi ;;
-    update-check) self_update --check; app_self_update "" "--check" ;;  # 只读检查;独立入口,避免旧版核心把 --check 当成真实更新
+    update-check) update_check ;;  # 只读检查;两个通道都执行,任一失败返回非零
     announcements) announcements_check "${2:-}" ;;  # 公告:check [--force] / read
     update-app) app_self_update "manual" "${2:-}" ;;  # App 自更新:[] 或 --check
     open-safe) open_safe "${2:-}" ;;

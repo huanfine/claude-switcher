@@ -465,6 +465,8 @@ final class VM: ObservableObject {
     @Published private(set) var lastCheckSummary = "尚未检查"
     @Published var updateText = ""
     @Published var showUpdateSheet = false
+    @Published private(set) var updateAvailable = false
+    @Published private(set) var updating = false
     /// 上次自动更新被回滚的痕迹(核心写 ~/.claude-switcher/update-rollback.txt,
     /// 更新成功即删除)。没有它,回滚只有 exit=1 一条日志,用户永远不知道
     /// 自己的机器为什么一直停在旧核心上——2026-11-27 他机实测:环境 fail
@@ -636,10 +638,13 @@ final class VM: ObservableObject {
     private let checkTimeout: TimeInterval
     private let operationTimeout: TimeInterval
     private let installTimeout: TimeInterval
+    private let updateTimeout: TimeInterval
     private var bootstrapInFlight = false
     private var started = false
     private var switchRequested = false
     private var checkingUpdate = false
+    private var startupUpdateCheckScheduled = false
+    static var checksUpdatesOnStart = true
     private var hideAfterSwitch: DispatchWorkItem?
     var onSwitchCompleted: (() -> Void)?
     /// 拦截发生时的回调。通知点不点得开取决于系统给不给授权(ad-hoc 签名下
@@ -648,16 +653,17 @@ final class VM: ObservableObject {
 
     init(core: String = NSHomeDirectory() + "/.local/bin/claude-switch.sh",
          checkTimeout: TimeInterval = 45, operationTimeout: TimeInterval = 180,
-         installTimeout: TimeInterval = 600,
+         installTimeout: TimeInterval = 600, updateTimeout: TimeInterval = 900,
          installer: URL? = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload")) {
         self.core = core
         self.installer = installer
         self.checkTimeout = checkTimeout
         self.operationTimeout = operationTimeout
         self.installTimeout = installTimeout
+        self.updateTimeout = updateTimeout
     }
 
-    var canQuit: Bool { !switchRequested && !installing && phase != .fixing && phase != .switching }
+    var canQuit: Bool { !switchRequested && !installing && !updating && phase != .fixing && phase != .switching }
     var bundledInstallerAvailable: Bool { installer != nil }
 
     /// 只因为「没配好」而不通过,没有真正的安全项失败。两者提示语必须分开:
@@ -672,6 +678,7 @@ final class VM: ObservableObject {
         guard !started else { return }
         started = true
         killOrphanWatch()
+        startupUpdateCheckScheduled = true
         refresh()
         bootstrapAnnouncements()
     }
@@ -946,7 +953,13 @@ final class VM: ObservableObject {
         loadRTT()
         loadUpdateRollback()
         isBusy = true
-        checkEnvironment { _ in self.isBusy = false }
+        checkEnvironment { _ in
+            self.isBusy = false
+            if self.startupUpdateCheckScheduled {
+                self.startupUpdateCheckScheduled = false
+                if Self.checksUpdatesOnStart { self.checkUpdate(showIfAvailable: true) }
+            }
+        }
     }
 
     /// 首查收尾时判定是否启动竞态,满足就提示并调度一次延迟重查。
@@ -2372,16 +2385,67 @@ final class VM: ObservableObject {
         }
     }
 
-    func checkUpdate() {
-        guard !checkingUpdate else { return }
+    func checkUpdate(showIfAvailable: Bool = false) {
+        guard !checkingUpdate, !updating else { return }
         checkingUpdate = true
+        updateAvailable = false
         updateText = "正在检查更新…"
-        run(["update-check"], timeout: 120) { result in
-            self.updateText = result.output.isEmpty
-                ? (result.succeeded ? "检查完成，核心脚本没有返回结果" : "检查失败，请重试")
-                : result.output
+        run(["update-check"], timeout: updateTimeout) { result in
+            var fields: [String: String] = [:]
+            for line in result.output.split(separator: "\n") {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                if parts.count == 2 { fields[String(parts[0])] = String(parts[1]) }
+            }
+            self.updateAvailable = fields["UPDATE_AVAILABLE"] == "1"
+                || fields["CORE_UPDATE"] == "available" || fields["APP_UPDATE"] == "available"
+            if result.succeeded {
+                self.updateText = result.output.isEmpty ? "检查完成，没有可用的更新" : result.output
+            } else {
+                self.updateText = self.updateFailureText("检查更新失败", result: result)
+            }
             self.checkingUpdate = false
+            if showIfAvailable && self.updateAvailable { self.showUpdateSheet = true }
         }
+    }
+
+    func performUpdate() {
+        guard !updating, !checkingUpdate else { return }
+        guard !isBusy, !installing, !switchRequested else {
+            updateText = "请等待当前检查、修复或切换完成后再更新"
+            showUpdateSheet = true
+            return
+        }
+        updating = true
+        isBusy = true
+        showUpdateSheet = true
+        updateText = "正在更新核心脚本…\n会先校验 SHA256，再执行环境回归自检；失败会自动回滚。"
+        run(["update"], timeout: updateTimeout) { result in
+            guard result.succeeded, result.output.contains("OK:更新完成") || result.output.contains("OK:已是最新版本") else {
+                self.updating = false
+                self.isBusy = false
+                self.updateText = self.updateFailureText("核心更新失败", result: result)
+                return
+            }
+            self.updateText = "核心已更新，正在下载并校验新版 App…"
+            self.run(["update-app"], timeout: self.updateTimeout) { appResult in
+                self.updating = false
+                self.isBusy = false
+                guard appResult.succeeded,
+                      appResult.output.contains("OK:App 已更新") || appResult.output.contains("OK:App 已是最新") else {
+                    self.updateText = self.updateFailureText("App 更新失败（核心已更新）", result: appResult)
+                    return
+                }
+                self.updateAvailable = false
+                self.updateText = "更新完成\n\(result.output)\n\(appResult.output)\n\n正在运行的仍是旧界面，退出并重新打开后生效。"
+            }
+        }
+    }
+
+    private func updateFailureText(_ stage: String, result: CoreResult) -> String {
+        let details = result.output.split(separator: "\n")
+            .filter { !$0.hasPrefix("脚本执行失败") && !$0.isEmpty }
+            .joined(separator: "\n")
+        return stage + "\n" + (details.isEmpty ? "请检查网络连接后重试。" : details)
     }
 
     var aiPrompt: String {
@@ -5079,8 +5143,8 @@ struct CheckSettingsView: View {
                                 Toggle("记录脱敏客户端日志", isOn: $vm.loggingEnabled)
                                 Text("仅记录版本、命令、退出码、耗时和检查状态，不记录 IP、凭据或账号内容。")
                                     .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
-                                Toggle("App 自动更新", isOn: $vm.appAutoUpdate)
-                                Text("每 12 小时随核心更新一并检查：发现新版发版包会下载校验后原子换装，失败自动回滚；连续两轮失败会停用自动通道。更新不会打断你正在用的窗口，下次启动即新版。")
+                                Toggle("后台自动更新 App", isOn: $vm.appAutoUpdate)
+                                Text("每 12 小时在后台检查并安装：发现新版发版包会下载校验后原子换装，失败自动回滚；连续两轮失败会停用后台通道。关闭后仍会在启动时提示新版，由你点击「立即更新」。更新不会打断当前窗口，下次启动即新版。")
                                     .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
                             }
                             .padding(.vertical, 6)
@@ -5331,7 +5395,6 @@ struct FingerprintView: View {
 struct UpdateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var vm: VM
-    @State private var copied = false
 
     var body: some View {
         ZStack {
@@ -5340,7 +5403,8 @@ struct UpdateSheet: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("版本更新").font(Type.titleFont).foregroundColor(ClaudeTheme.ink)
-                        Text("只检查，不写入任何文件").font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                        Text(vm.updating ? "正在安全更新，请勿关闭 App" : "下载、校验并自动安装，无需终端命令")
+                            .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
                     }
                     Spacer()
                     Button { dismiss() } label: {
@@ -5348,6 +5412,7 @@ struct UpdateSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭")
+                    .disabled(vm.updating)
                 }
 
                 ScrollView {
@@ -5358,42 +5423,38 @@ struct UpdateSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(14)
-                .frame(height: 110)
+                .frame(height: 150)
                 .background(RoundedRectangle(cornerRadius: Geo.cardRadius, style: .continuous).fill(ClaudeTheme.iconWell))
 
                 HStack(spacing: 10) {
-                    Button { vm.checkUpdate() } label: {
-                        Label("重新检查", systemImage: "arrow.clockwise")
+                    Button { vm.performUpdate() } label: {
+                        Label(vm.updating ? "正在更新…" : "立即更新", systemImage: vm.updating ? "arrow.triangle.2.circlepath" : "square.and.arrow.down.fill")
                             .font(Type.bodyStrongFont)
                             .padding(.horizontal, 16).padding(.vertical, 7)
                             .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
                             .foregroundColor(ClaudeTheme.bg)
                     }
                     .buttonStyle(.plain)
-                    Button { copyUpdateCommand() } label: {
-                        Label(copied ? "已复制" : "复制更新命令", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .disabled(!vm.updateAvailable || vm.updating || vm.isBusy)
+                    Button { vm.checkUpdate() } label: {
+                        Label("重新检查", systemImage: "arrow.clockwise")
                             .font(Type.bodyStrongFont)
                             .padding(.horizontal, 16).padding(.vertical, 7)
                             .background(ClaudeTheme.iconWell)
                             .foregroundColor(ClaudeTheme.ink)
                     }
                     .buttonStyle(.plain)
+                    .disabled(vm.updating || vm.isBusy)
                     Spacer()
                 }
 
-                Text("复制后到终端执行即可更新；更新前会做 SHA256 校验，自检不通过会自动回滚。")
+                Text("更新前会校验 SHA256；核心回归自检不过或 App 换装自检失败会自动回滚。App 更新完成后，退出并重新打开即可生效。")
                     .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
             }
             .padding(20)
         }
-        .frame(width: 520, height: 300)
-    }
-
-    private func copyUpdateCommand() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        _ = pasteboard.setString("~/.local/bin/claude-switch.sh update", forType: .string)
-        copied = true
+        .frame(width: 560, height: 360)
+        .interactiveDismissDisabled(vm.updating)
     }
 }
 

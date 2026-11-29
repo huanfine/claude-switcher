@@ -79,7 +79,8 @@
 - **运行期守护**：放行后每 10s 比对出口、每 60s 跑整轮审计；异常连续两次才停 Claude，拦截写 `incidents.log` 并走窗口横幅 / 菜单栏 / 系统通知三条提醒。
 - **菜单栏常驻**：关窗口只隐藏、Dock 不显示图标；菜单显示当前槽位与最近检查结果。
 - **检查设置与脱敏诊断**：`checks.json` 控制 8 项非关键检查；客户端日志只记命令元数据，诊断包不含 IP、凭据、账号内容。
-- **自动更新**：用户态 LaunchAgent 每 12 小时检查，逐项校验 `SHA256SUMS`。自检是**回归对比**——换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚；环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚时原因写入 `~/.claude-switcher/update-rollback.txt`（App 会提示「上次更新被回滚」）。`touch ~/.claude-switcher/update-hold` 可让自动更新只报告不动手（手动 `update` 不受影响）。
+- **主动提示与一键更新**：启动并完成核心准备、环境检查后会检查新版；发现核心或 App 更新时主动弹出更新面板，点「立即更新」即可依次更新核心和 App，不再需要复制终端命令。更新继续执行 SHA256 校验、核心回归自检、备份与失败回滚；App 换装完成后退出并重新打开生效。检查失败会保留具体原因，单通道失败不会被另一通道的成功掩盖。
+- **后台自动更新**：用户态 LaunchAgent 每 12 小时检查并安装，逐项校验 `SHA256SUMS`。自检是**回归对比**——换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚；环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚时原因写入 `~/.claude-switcher/update-rollback.txt`（App 会提示「上次更新被回滚」）。设置里的「后台自动更新 App」关闭后仍会主动提示、由用户手动更新。`touch ~/.claude-switcher/update-hold` 可让后台更新只报告不动手（手动更新不受影响）。
 
 ## 安装
 
@@ -291,7 +292,7 @@ FIX:WebRTC ✗ UDP 3478 规则没置顶 · 点「一键修复」
 | 故障演练 / 离线复核 | `drill [--auto\|--manual]` / `verdict [报告]` / `evidence <file>` |
 | 只读体检 | `fingerprint` / `cli-info` / `diagnose-proxy --proxy URL` / `open-safe <url>` |
 | 检查开关 | `get-check-config` / `set-check-config <json>` |
-| 快照 / 诊断 / 更新 | `snapshot-export` · `snapshot-import` / `export-diagnostics <file>` / `update [--check\|--auto]` |
+| 快照 / 诊断 / 更新 | `snapshot-export` · `snapshot-import` / `export-diagnostics <file>` / `update [--check\|--auto]` / `update-check` / `update-app [--check]` |
 
 快照导出优先使用加密 DMG；当系统磁盘映像服务不可用时，会自动改写为同样受密码保护的兼容归档，`snapshot-import` 两种格式都能识别。
 

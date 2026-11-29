@@ -376,11 +376,43 @@ curl() {{
 
     # ---- 接线 ----
 
+    def test_update_check_aggregates_both_channels_without_masking_failure(self):
+        harness = "\n".join([
+            'set -u',
+            'self_update() { echo "$CORE_OUT"; return "$CORE_RC"; }',
+            'app_self_update() { echo "$APP_OUT"; return "$APP_RC"; }',
+            extract("update_check"),
+            'CORE_OUT="FAIL:下载或解压失败"; CORE_RC=1',
+            'APP_OUT="INFO:App 有更新 1.0.0 → 2.0.0"; APP_RC=0',
+            'update_check; echo "rc=$?"',
+        ])
+        run = subprocess.run(["/bin/bash", "-c", harness], text=True,
+                             capture_output=True, timeout=10)
+        self.assertIn("CORE_UPDATE=error", run.stdout)
+        self.assertIn("APP_UPDATE=available", run.stdout,
+                      "核心检查失败不得掩盖 App 检查结果")
+        self.assertIn("UPDATE_AVAILABLE=1", run.stdout)
+        self.assertIn("rc=1", run.stdout, "任一检查失败都必须返回非零")
+
+    def test_update_check_reports_current_channels(self):
+        harness = "\n".join([
+            'self_update() { echo "OK:已是最新版本"; }',
+            'app_self_update() { echo "OK:App 已是最新(2.0.0)"; }',
+            extract("update_check"),
+            'update_check; echo "rc=$?"',
+        ])
+        run = subprocess.run(["/bin/bash", "-c", harness], text=True,
+                             capture_output=True, timeout=10)
+        self.assertIn("CORE_UPDATE=current", run.stdout)
+        self.assertIn("APP_UPDATE=current", run.stdout)
+        self.assertIn("UPDATE_AVAILABLE=0", run.stdout)
+        self.assertIn("rc=0", run.stdout)
+
     def test_dispatch_and_auto_wiring(self):
         sh = CORE.read_text(encoding="utf-8")
+        self.assertIn("update-check) update_check", sh, "update-check 必须聚合两个通道")
         self.assertIn("update-app) app_self_update", sh, "update-app 手动入口必须存在")
         self.assertIn("app_self_update --auto", sh, "--auto 必须接在 update 链路后")
-        self.assertIn('app_self_update "" "--check"', sh, "update-check 必须带 App 只读检查")
         # busy guard / 熔断哨兵 / 开关读取的函数都在
         for fn in ("app_update_busy", "app_auto_update_enabled", "app_find_bundle"):
             self.assertIn(f"{fn}()", sh)

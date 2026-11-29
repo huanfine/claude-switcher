@@ -53,6 +53,10 @@ SCENARIOS = (
     # 非首轮不补、手动重查撤销挂着的补查
     "startup_race_schedules_retry", "startup_race_needs_core_ok",
     "startup_race_manual_refresh_cancels",
+    # 更新:启动发现新版主动弹窗,点击后直接更新核心与 App,失败分阶段说明
+    "startup_update_check_opens_sheet", "manual_update_runs_core_then_app",
+    "manual_update_core_failure_stops_app", "manual_update_app_failure_is_not_success",
+    "manual_update_blocks_concurrent_actions", "update_check_failure_is_actionable",
     # 完整包：首次安装、同版跳过、旧核心同步，以及 payload 校验失败。
     "bundled_installer_runs_on_first_launch", "bundled_installer_failure_is_actionable",
     "bundled_installer_rejects_tampered_payload", "existing_core_skips_bundled_installer",

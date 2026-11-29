@@ -84,6 +84,16 @@ private final class Fixture {
               *) exit 2 ;;
             esac ;;
           fix) delay fix; if [ -f "$root/fix-output" ]; then cat "$root/fix-output"; else echo 'FIX:演示修复完成'; fi; result fix ;;
+          update-check) delay update-check
+            if [ -f "$root/update-check-output" ]; then cat "$root/update-check-output"
+            else printf 'OK:已是最新版本\nOK:App 已是最新(1.0.0)\nCORE_UPDATE=current\nAPP_UPDATE=current\nUPDATE_AVAILABLE=0\n'; fi
+            result update-check ;;
+          update) delay update
+            if [ -f "$root/update-output" ]; then cat "$root/update-output"; else echo 'OK:更新完成'; fi
+            result update ;;
+          update-app) delay update-app
+            if [ -f "$root/update-app-output" ]; then cat "$root/update-app-output"; else echo 'OK:App 已更新到 9.9.9;下次启动即新版'; fi
+            result update-app ;;
           fingerprint) delay fingerprint; echo 'GPU=ok:演示设备' ;;
           watch)
             # 测试可控完成:旧代先不退出,等新守护起来后再释放它的行与完成回调。
@@ -180,6 +190,7 @@ private final class Fixture {
                        installer: installer)
         // 拦截记录指到夹具目录:真实路径里是本机真实历史,断言会随环境飘。
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
+        VM.checksUpdatesOnStart = false
         return model
     }
 
@@ -188,6 +199,7 @@ private final class Fixture {
                        checkTimeout: 2, operationTimeout: 2, installTimeout: 2,
                        installer: installer)
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
+        VM.checksUpdatesOnStart = false
         return model
     }
 
@@ -326,6 +338,69 @@ struct MenuBarModelTests {
                 try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("installer-args").path),
                            "已有核心时不得重复安装")
                 try expect(vm.phase == .ready, "已有核心应正常检查")
+            case "startup_update_check_opens_sheet":
+                try f.write("update-check-output", """
+                INFO:发现新版本 2026-11-29
+                INFO:App 有更新 1.8.14 → 1.8.15
+                CORE_UPDATE=available
+                APP_UPDATE=available
+                UPDATE_AVAILABLE=1
+                """)
+                let vm = f.vm()
+                VM.checksUpdatesOnStart = true
+                vm.start()
+                try f.idle(vm)
+                try spin { vm.showUpdateSheet }
+                try expect(vm.updateAvailable, "发现新版时必须允许直接更新")
+                try expect(f.calls.filter { $0 == "update-check" }.count == 1, "启动只能检查一次更新")
+            case "manual_update_runs_core_then_app":
+                try f.write("update-check-output", "INFO:App 有更新 1.8.14 → 1.8.15\nUPDATE_AVAILABLE=1\n")
+                let vm = f.vm()
+                vm.checkUpdate()
+                try spin { !vm.updateText.contains("正在检查") }
+                try expect(vm.updateAvailable, "检查应识别新版")
+                vm.performUpdate()
+                try spin { !vm.updating }
+                let actions = f.calls.filter { $0 == "update" || $0 == "update-app" || $0 == "update-check" }
+                try expect(actions == ["update-check", "update", "update-app"],
+                           "点击更新必须依次更新核心和 App，实际 \(actions)")
+                try expect(!vm.updateAvailable && vm.updateText.contains("下次启动"),
+                           "成功后要清除新版状态并说明生效时机，实际 \(vm.updateText)")
+            case "manual_update_core_failure_stops_app":
+                try f.write("update-output", "FAIL:下载或解压失败(网络问题,稍后再试)")
+                try f.write("update-exit", "1")
+                let vm = f.vm()
+                vm.performUpdate()
+                try spin { !vm.updating }
+                try expect(!f.calls.contains("update-app"), "核心更新失败不得继续换装 App")
+                try expect(vm.updateText.contains("核心更新失败") && vm.updateText.contains("稍后再试"),
+                           "失败要说清阶段和原因，实际 \(vm.updateText)")
+            case "manual_update_app_failure_is_not_success":
+                try f.write("update-app-output", "FAIL:发版包下载/校验两次未过,放弃本轮")
+                try f.write("update-app-exit", "1")
+                let vm = f.vm()
+                vm.performUpdate()
+                try spin { !vm.updating }
+                try expect(vm.updateText.contains("App 更新失败") && vm.updateText.contains("校验"),
+                           "核心成功不能掩盖 App 失败，实际 \(vm.updateText)")
+            case "manual_update_blocks_concurrent_actions":
+                try f.write("update-delay", "0.2")
+                let vm = f.vm()
+                vm.performUpdate()
+                try expect(vm.updating && vm.isBusy && !vm.canQuit, "更新期间必须锁定写操作并禁止退出")
+                vm.refresh(); vm.switchTo("B"); vm.fixAll()
+                try spin { !vm.updating }
+                try expect(!vm.isBusy && vm.canQuit, "更新结束后必须恢复操作状态")
+                try expect(f.calls == ["update", "update-app"], "更新期间不得并发检查、修复或切换，实际 \(f.calls)")
+            case "update_check_failure_is_actionable":
+                try f.write("update-check-output", "FAIL:获取远端最新版本失败(releases/latest 不可达),本轮跳过")
+                try f.write("update-check-exit", "1")
+                let vm = f.vm()
+                vm.checkUpdate()
+                try spin { !vm.updateText.contains("正在检查") }
+                try expect(vm.updateText.contains("检查更新失败") && vm.updateText.contains("releases/latest"),
+                           "检查失败要保留可操作原因，实际 \(vm.updateText)")
+                try expect(!vm.updateAvailable, "检查失败不能假装发现新版")
             case "startup_once":
                 let vm = f.vm()
                 vm.start(); vm.start()

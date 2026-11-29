@@ -112,8 +112,8 @@ repository, command-line script, and build artifact name.
   Fallback` that only holds two fixed IPs), the scan reports a conclusion
   instead of an error: no manually comparable candidates, keep the current
   state — switching there just swaps the exit IP.
-- **Automatic updates** — a user-level LaunchAgent checks every 12 hours
-  and verifies artifact hashes against `SHA256SUMS`. The post-update
+- **Proactive update prompt and one-click installation** — after startup finishes core preparation and the environment audit, the app checks for updates. If either the core or app has a new version, it opens an update sheet; **Update now** installs the core and then the app without a terminal command. SHA256 verification, core regression checks, backups, and rollback remain in place. Quit and reopen after the app bundle is replaced. A failed check keeps the concrete error, and success in one channel cannot hide failure in the other.
+- **Background automatic updates** — a user-level LaunchAgent checks and installs every 12 hours and verifies artifact hashes against `SHA256SUMS`. The post-update
   self-check is a **regression comparison**: a baseline is captured with the
   old core first, and an update only rolls back when an item that used to be
   `ok` fails under the new core. Problems the environment already had (or
@@ -121,8 +121,9 @@ repository, command-line script, and build artifact name.
   reported honestly instead, and a rollback reason is written to
   `~/.claude-switcher/update-rollback.txt` (the app shows an
   "update was rolled back" notice). `touch ~/.claude-switcher/update-hold`
-  makes the automatic updater report without touching anything
-  (a manual `update` still runs).
+  makes the background updater report without touching anything
+  (a manual update still runs). Turning off **Background app updates**
+  still keeps startup notifications and manual one-click updates.
 - **Diagnostics and inspection** — standalone proxy transport diagnosis, device
   fingerprint report, Claude Code CLI inspection, one-shot isolated browser,
   encrypted snapshot export/import, and redacted diagnostic bundles.
