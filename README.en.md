@@ -139,29 +139,29 @@ repository, command-line script, and build artifact name.
 
 ## Install
 
-### Another machine: one download, no unzipping (recommended)
+### Another machine: drag the app into Applications (recommended)
 
 Download `*-macos-universal-full.dmg` from the
 [latest release](https://github.com/huanfine/claude-switcher/releases/latest),
-double-click to open the disk image, and double-click the prominent
-`INSTALL.command` inside it — no unzipping required. Confirm the proxy group /
-region and enter your password once; the app appears on the Desktop. If you cannot
-open the DMG, use the same version's `*-macos-universal-full.zip` and run the same
-`INSTALL.command` after unzipping.
+open the disk image, and drag **Claude 环境检查器.app into Applications**. Open it
+once. The app verifies its embedded core script, STUN probe, daemons, and installer,
+installs the system components, asks for your administrator password once, and then
+continues with the environment audit.
 
-The bundle already contains the compiled app, core script, daemons, and installer:
-**no Xcode, no choosing between packages, no separate upgrade command.** The target
-needs macOS 13+, Apple Silicon or Intel (universal binary), python3, a running proxy client, and the Claude
-desktop app. The app is ad-hoc signed and not notarized, so the first launch may need
-right-click → Open (the launcher attempts to clear download quarantine inside the package).
-**Use only `INSTALL.command`.** The DMG shows only the installer and a short README;
-the complete payload is hidden and invoked directly. ZIP bundles are ASCII-only and
-likewise have only one top-level `.command`. macOS Archive Utility renders Chinese
-filenames from older bundles as garbled text even when the UTF-8 flag is set; that
-garbled `.command` cannot be opened and is not an entry point — do not double-click
-it and do not paste its name into a terminal. If you already unzipped a bundle that
-contains `INSTALL.command`, just run `./INSTALL.command` there; no need to download
-again. See `README-INSTALL.txt` in the image or package.
+If you cannot open the DMG, use the same version's `*-macos-universal-full.zip`,
+unzip it, and drag the app into Applications in the same way. **There is no command
+to double-click, no hidden install directory, no separate installer-kit, and no Xcode
+requirement.**
+
+The target needs macOS 13+, Apple Silicon or Intel (universal binary), python3, a
+running proxy client, and the Claude desktop app; the current egress must not be CN.
+The app and core/daemons come from the same release. An existing core is not
+reinstalled, and account slots, snapshots, and proxy settings are never deleted.
+
+The app is ad-hoc signed and not notarized. If Gatekeeper blocks the first launch,
+right-click the app → Open → confirm. If installation cannot identify a Clash Verge
+`select` proxy group, or finds multiple groups, the app refuses to guess: use the
+top-level `INSTALL.command` in `*-installer-kit.zip` to choose manually.
 
 **Do not use the old upstream `YOURSJEYO/claude-switcher` release**: its core script
 predates `node-scan` / `slot-node` and fails with `exit code 2` on node scan.
@@ -171,9 +171,11 @@ shasum -a 256 -c SHA256SUMS-release.txt
 ~/.local/bin/claude-switch.sh help | grep -E 'node-scan|slot-node'
 ```
 
-Other packages are only for special cases: `*-installer-kit.zip` (build from source), `*-app-only.dmg` (UI only), `scripts/upgrade-core.sh` (upgrade
-a stale core in place), `*-windows.zip` / `*-linux.tar.gz` (Beta). Pushing a `v*`
-tag triggers the release workflow to rebuild and publish every package.
+Other packages are for special cases: `*-installer-kit.zip` (build from source or
+choose a proxy group interactively), `*-app-only.dmg` / `.zip` (the same
+self-contained app; it installs the core only when missing), and
+`scripts/upgrade-core.sh` (upgrade a stale core in place). Pushing a `v*` tag
+triggers the release workflow to rebuild and publish every package.
 
 > The kit still contains Chinese-named files such as `installer/安装.command`, which
 > may look garbled after unzipping. There too, **use only the top-level
@@ -181,38 +183,24 @@ tag triggers the release workflow to rebuild and publish every package.
 
 ### Upgrading an existing install
 
-Which half changed matters. The "Repair appears to do nothing" fix in `1.8.7-dev`
-changed **both** the menu-bar app binary **and** `~/.local/bin/claude-switch.sh`,
-so running `scripts/upgrade-core.sh` alone (or installing `*-app-only.*` alone)
-upgrades only half of it. Releases that change only the core script (such as
-`1.8.8-dev`) need just the core upgrade.
-
-When in doubt, re-run the full bundle — it is the least error-prone path:
-
 1. Download `*-macos-universal-full.dmg` from the
    [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
-2. Open the image and double-click the top-level `INSTALL.command`; for a ZIP,
-   unzip it and run the same entry point. Enter your login password once. The
-   installer overwrites the desktop app, the core script and the daemons, and
-   **does not delete account slots, snapshots, or proxy settings**.
-3. Fully quit the old menu-bar app, reopen it, and verify both halves:
+2. Drag the new app into Applications to replace the old one. Fully quit the old
+   menu-bar app and reopen it. An existing core is left in place; follow the UI's
+   core-version guidance if only one half needs upgrading.
+3. Verify the app version and core hash:
 
 ```bash
-plutil -extract CFBundleShortVersionString raw "$HOME/Desktop/Claude 环境检查器.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 The app version should match the release page, and the core hash should match the
-`SHA256SUMS` line. **Do not copy a hash hardcoded in docs** — the core script
-changes with every fix.
-
-Then click Repair again. The new UI separates "the script never started", "some
-items were fixed but the final re-check failed", and "this item cannot be fixed by
-script" instead of showing one generic "script failed". If it still does not work,
-download and unzip the same version's `*-macos-universal-full.zip`, run
-`bash scripts/diagnose-fix.sh` there, and send back `claude-fix-diagnosis.txt` from
-the Desktop; it contains every `FIX:` line and the real exit code.
+`SHA256SUMS` line. **Do not copy a hash hardcoded in docs.** Releases that change
+only the core can still use `scripts/upgrade-core.sh`; when both app and core
+change, replacing the self-contained app is the simplest path. Click Repair again
+after upgrading.
 
 ### From source
 
@@ -245,8 +233,9 @@ For Windows, see [`windows/README.md`](windows/README.md); for Linux, see
 
 ## New UI + old core script
 
-The `*-app-only.zip` / `*.dmg` artifacts replace the UI only; they do **not**
-update `~/.local/bin/claude-switch.sh`. Scanning for nodes then fails with
+The `*-app-only.zip` / `*.dmg` artifacts are also self-contained: they install the
+matching core when it is missing, but leave an existing older core untouched.
+Scanning for nodes then fails with
 `脚本执行失败（退出码 2）` followed by an old `用法: claude-switch.sh ...` usage
 line. If that line has no `node-scan` / `slot-node`, the core script is stale.
 
@@ -308,7 +297,8 @@ no longer deducted from the score.
 If the app **still** says "datacenter / type unknown" after upgrading, check the
 core script, not the app: every verdict in the UI comes from
 `~/.local/bin/claude-switch.sh`, and the app implements none of the type logic
-itself. An `*-app-only.*` package replaces the app only. Compare
+itself. An `*-app-only.*` package installs the matching core only when the core
+is missing; an existing older core is left untouched. Compare
 `shasum -a 256 ~/.local/bin/claude-switch.sh` against `SHA256SUMS` and, if they
 differ, run
 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)`.

@@ -37,9 +37,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('for f in "$FULL" "$FULL_DMG"', gate)
         self.assertIn("hdiutil attach", gate)
         self.assertIn("hdiutil detach", gate)
-        self.assertIn('DMG_PAYLOAD="$DMG_MOUNT/.claude-switcher-install"', gate)
+        self.assertIn('DMG_APP="$DMG_MOUNT/Claude 环境检查器.app"', gate)
+        self.assertIn('DMG_PAYLOAD="$DMG_APP/Contents/Resources/InstallerPayload"', gate)
         self.assertIn('"$DMG_PAYLOAD/core/claude-switch.sh"', gate)
-        self.assertIn('.claude-switcher-install/installer/install.command', gate)
+        self.assertIn('"$DMG_PAYLOAD/installer/install.command"', gate)
+        self.assertIn('DMG_APPS_TARGET=$(readlink "$DMG_MOUNT/Applications"', gate)
 
 
 if __name__ == "__main__":

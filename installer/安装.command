@@ -1,5 +1,14 @@
 #!/bin/bash
 # Claude 切换器 - 通用安装程序 (macOS)
+FROM_APP=0
+case "${1:-}" in
+    --from-app) FROM_APP=1; shift ;;
+esac
+if [ "$#" -ne 0 ]; then
+    echo "用法: $0 [--from-app]" >&2
+    exit 2
+fi
+[ "$FROM_APP" -eq 1 ] && FORCE=""
 cd "$(dirname "$0")"
 REPO="$(cd .. && pwd)"
 # 版本号优先读包里的 VERSION 文件(打包脚本写入)。以前这里把 1.0 写死在
@@ -18,6 +27,14 @@ case "$APP_VERSION" in
 esac
 [ "${#APP_VERSION}" -le 40 ] || APP_VERSION="0.0.0-dev"
 H="$HOME"
+NEW_CORE_INSTALLED=0
+cleanup_app_install() {
+    status=$?
+    if [ "$FROM_APP" -eq 1 ] && [ "$NEW_CORE_INSTALLED" -eq 1 ] && [ "$status" -ne 0 ]; then
+        rm -f "$H/.local/bin/claude-switch.sh" "$H/.claude-switcher/version.txt"
+    fi
+}
+trap cleanup_app_install EXIT
 # 一体化安装包(*-full.zip)把编译好的 App 一起带上了。检测到就直接复制，
 # 不再要求目标机装 Xcode / swiftc——SwiftUI 宏在部分系统上是装不上的重灾区。
 # 中文目录名可能被某些解压工具弄成乱码,所以依次试正式名 / ASCII 名 / 通配,
@@ -30,7 +47,8 @@ for _candidate in "$REPO/Claude 环境检查器.app" "$REPO/ClaudeSwitcher.app" 
 done
 USE_PREBUILT=0
 [ -n "$PREBUILT_APP" ] && USE_PREBUILT=1
-clear
+[ "$FROM_APP" -eq 1 ] && USE_PREBUILT=1
+if [ "$FROM_APP" -eq 0 ]; then clear; fi
 echo "=================================="
 echo "  Claude 账号切换器 · 安装程序"
 echo "=================================="
@@ -193,21 +211,26 @@ elif [ -d "$FLCLASH_DIR" ]; then
 elif scutil --nc list 2>/dev/null | grep -q 'com.liguangming.Shadowrocket'; then
     MODE="shadowrocket"
 else
-    echo "未自动识别到代理客户端,请手动选择:"
-    echo "  1) clash-verge    2) flclash         3) shadowrocket"
-    echo "  4) sing-box       5) clashx          6) surge"
-    echo "  7) auto(任一命中即活)"
-    read -r -p "请输入序号或名称: " pick
-    case "$pick" in
-        1|clash-verge)  MODE="clash-verge" ;;
-        2|flclash)      MODE="flclash" ;;
-        3|shadowrocket)  MODE="shadowrocket" ;;
-        4|sing-box)      MODE="sing-box" ;;
-        5|clashx)        MODE="clashx" ;;
-        6|surge)         MODE="surge" ;;
-        7|auto)          MODE="auto" ;;
-        *) echo "未识别的选择,退出"; exit 1 ;;
-    esac
+    if [ "$FROM_APP" -eq 1 ]; then
+        MODE="auto"
+        echo "✓ 未自动识别代理客户端,使用 auto 模式(可在 App 设置中切换)"
+    else
+        echo "未自动识别到代理客户端,请手动选择:"
+        echo "  1) clash-verge    2) flclash         3) shadowrocket"
+        echo "  4) sing-box       5) clashx          6) surge"
+        echo "  7) auto(任一命中即活)"
+        read -r -p "请输入序号或名称: " pick
+        case "$pick" in
+            1|clash-verge)  MODE="clash-verge" ;;
+            2|flclash)      MODE="flclash" ;;
+            3|shadowrocket)  MODE="shadowrocket" ;;
+            4|sing-box)      MODE="sing-box" ;;
+            5|clashx)        MODE="clashx" ;;
+            6|surge)         MODE="surge" ;;
+            7|auto)          MODE="auto" ;;
+            *) echo "未识别的选择,退出"; exit 1 ;;
+        esac
+    fi
 fi
 echo "✓ 代理客户端: $MODE"
 
@@ -231,19 +254,22 @@ for _c in /Applications/Claude.app "$H/Applications/Claude.app"; do
 done
 if [ -z "$CLAUDE_APP" ]; then
     echo "⚠️  未检测到 Claude 桌面版(/Applications 或 ~/Applications),请先安装。"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+    if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键退出..."; fi
+    exit 1
 fi
 if ! python3 --version >/dev/null 2>&1; then
     echo "⚠️  未检测到 python3(核心脚本解析代理配置要用)。"
     echo "   任意来源都行: python.org 安装包、brew install python,或 xcode-select --install"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+    if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键退出..."; fi
+    exit 1
 fi
 if [ "$USE_PREBUILT" -eq 0 ] && ! command -v swiftc >/dev/null 2>&1; then
     echo "⚠️  本包没有附带编译好的 App,需要现场编译,请先运行: xcode-select --install"
     echo "   注意:macOS 26/27 上仅装 Command Line Tools 可能因缺少 SwiftUIMacros 插件编译失败,"
     echo "   如遇失败请安装完整 Xcode 并执行: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
     echo "   (改用 *-full.zip 一体化安装包可完全跳过编译)"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+    if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键退出..."; fi
+    exit 1
 fi
 if [ "$USE_PREBUILT" -eq 1 ]; then
     echo "✓ 前置检查通过($MODE / Claude / python3 / 随包 App,无需编译)"
@@ -262,6 +288,10 @@ if [ "$MODE" = "clash-verge" ]; then
         f && /type: *select/ { print n }
     ' "$CLASH_DIR/clash-verge.yaml" 2>/dev/null)
     if [ "${#GRPS[@]}" -eq 0 ]; then
+        if [ "$FROM_APP" -eq 1 ]; then
+            echo "❌ 未能识别代理组。请下载同版本 installer-kit,运行 INSTALL.command 手动指定代理组。"
+            exit 1
+        fi
         echo ""
         echo "未能自动识别你的代理组名,请打开 Clash Verge 查看「代理」页面顶部的组名。"
         read -r -p "请输入代理组名: " GRP
@@ -269,6 +299,10 @@ if [ "$MODE" = "clash-verge" ]; then
     elif [ "${#GRPS[@]}" -eq 1 ]; then
         GRP="${GRPS[0]}"
     else
+        if [ "$FROM_APP" -eq 1 ]; then
+            echo "❌ 检测到多个代理组,无法安全判断 Claude 应使用哪一个。请下载同版本 installer-kit,运行 INSTALL.command 手动指定代理组。"
+            exit 1
+        fi
         echo ""
         echo "检测到多个代理组,请选择用于 Claude 专线的那个:"
         i=1
@@ -300,6 +334,10 @@ if [ -z "$CTRY" ]; then
         CTRY="US"; TZV="America/New_York"; SOURCE="force"
         echo "   FORCE=1,按 US / America/New_York 继续"
     else
+        if [ "$FROM_APP" -eq 1 ]; then
+            echo "❌ 未能识别出口国家。请确认代理与 TUN 已开启,然后点击重试安装。"
+            exit 1
+        fi
         echo ""
         echo "请手动选择当前出口所在地区:"
         echo "  1) US   2) JP   3) TW   4) HK   5) SG   6) GB"
@@ -324,7 +362,8 @@ if [ "$CTRY" = "CN" ] && [ -z "$FORCE" ]; then
     echo "❌ 检测到当前出口在国内(国家: CN)。"
     echo "   请先在代理客户端里开启代理(TUN模式)并确认节点可用,再运行本安装程序。"
     echo "   (否则时区/地区会被错误锁定)"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+    if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键退出..."; fi
+    exit 1
 fi
 if [ "$CTRY" = "CN" ]; then
     CTRY="US"; TZV="America/New_York"; SOURCE="force"
@@ -338,6 +377,7 @@ echo "✓ 地区格式: $LOCALE"
 # ---- 3. 安装文件 ----
 mkdir -p "$H/.local/bin" "$H/.claude-switcher" "$H/Library/Logs"
 chmod 700 "$H/.claude-switcher"
+[ ! -e "$H/.local/bin/claude-switch.sh" ] && NEW_CORE_INSTALLED=1
 cp "$REPO/core/claude-switch.sh" "$H/.local/bin/"
 cp "$REPO/core/stun-probe.py" "$H/.claude-switcher/"
 chmod +x "$H/.local/bin/claude-switch.sh"
@@ -387,6 +427,9 @@ sed "s|__HOME__|$H|g" "$REPO/daemons/local.claude-update.plist" > "$H/.local/bin
 echo "✓ 核心文件已安装"
 
 # ---- 4. 安装 App 到桌面:一体化包复制随包成品,源码包才现场编译 ----
+if [ "$FROM_APP" -eq 1 ]; then
+    echo "✓ 正在使用已拖入 Applications 的 App,不再复制或编译界面"
+else
 APP_VERSION="${APP_VERSION:-0.0.0-dev}"
 APP="$H/Desktop/Claude 环境检查器.app"
 mkdir -p "$H/Desktop"
@@ -408,7 +451,8 @@ if swiftc -O -parse-as-library -Xfrontend -disable-sandbox -target "$(uname -m)-
 else
     echo "✗ App 编译失败。若日志提示 SwiftUIMacros/插件缺失(macOS 26/27 常见),"
     echo "  请安装完整 Xcode 后执行: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
-    read -n 1 -s -r -p "按任意键退出..."; exit 1
+    if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键退出..."; fi
+    exit 1
 fi
 # 图标: assets/ 里有 PNG 源文件时现场生成 icns
 PNG="$REPO/assets/icon-2048.png"
@@ -452,6 +496,7 @@ if [ -x "$LSREGISTER" ]; then
     "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
 fi
 echo "✓ App 已放到桌面"
+fi
 
 # ---- 5. 生成全局扩展脚本(仅 Clash Verge;保留已有 main 与无关配置) ----
 if [ "$MODE" = "clash-verge" ]; then
@@ -480,56 +525,31 @@ else
     [ "$curt" != "/var/db/timezone/zoneinfo/$TZV" ] && SET_TZ=1
     # 逐条服务关 IPv6。只关 Wi-Fi 会漏掉 Ethernet / iPhone USB / 雷雳网桥,
     # 换一台以有线网络为主的机器,安装完检查项会直接红。
-    V6_SERVICES="$(ipv6_on_services)"
+    V6_FILE=$(mktemp "${TMPDIR:-/tmp}/claude-v6-services.XXXXXX")
+    ipv6_on_services > "$V6_FILE"
     echo ""
     echo "接下来需要输入一次开机密码,用于: 安装守护进程(系统目录) + 锁定时区($TZV) + 关闭IPv6"
-    sudo /bin/bash -s -- "$STAGE" "$REPO" "$LOG_DIR" "$TZV" "$SET_TZ" "$V6_SERVICES" <<'ROOT_INSTALL' && echo "✓ 系统级配置完成" || echo "✗ 系统级配置被取消,可稍后重新运行安装程序"
-set -euo pipefail
-stage=$1
-repo=$2
-log_dir=$3
-tz=$4
-set_tz=$5
-v6=$6
-appdir="/Library/Application Support/claude-switcher"
-daemondir="/Library/LaunchDaemons"
-[ -d "$stage" ] && [ ! -L "$stage" ] || { echo "安装暂存目录无效" >&2; exit 1; }
-[[ "$tz" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)+$ ]] && \
-    [ -f "/usr/share/zoneinfo/$tz" ] || { echo "目标时区无效" >&2; exit 1; }
-[ ! -L "$appdir" ] && [ ! -L "$log_dir" ] || { echo "安装目录不得是符号链接" >&2; exit 1; }
-install -d -o root -g wheel -m 755 "$appdir" "$log_dir"
-touch "$log_dir/claude-bodyguard.log" "$log_dir/tz-watchdog.log"
-chown root:wheel "$log_dir/claude-bodyguard.log" "$log_dir/tz-watchdog.log"
-chmod 644 "$log_dir/claude-bodyguard.log" "$log_dir/tz-watchdog.log"
-install -o root -g wheel -m 755 "$stage/claude-bodyguard.sh" "$stage/tz-watchdog.sh" "$appdir/"
-target_tmp=$(mktemp "$appdir/.tz-target.XXXXXX")
-trap 'rm -f "$target_tmp"' EXIT
-printf '%s\n' "$tz" > "$target_tmp"
-chown root:wheel "$target_tmp"
-chmod 644 "$target_tmp"
-mv -f "$target_tmp" "$appdir/tz-target"
-trap - EXIT
-install -o root -g wheel -m 644 \
-    "$repo/daemons/local.claude-bodyguard.plist" \
-    "$repo/daemons/local.tz-watchdog.plist" "$daemondir/"
-launchctl bootout system/local.claude-bodyguard 2>/dev/null || true
-launchctl bootstrap system "$daemondir/local.claude-bodyguard.plist"
-launchctl bootout system/local.tz-watchdog 2>/dev/null || true
-launchctl bootstrap system "$daemondir/local.tz-watchdog.plist"
-launchctl bootout system/local.claude-update 2>/dev/null || true
-rm -f "$daemondir/local.claude-update.plist"
-if [ "$set_tz" = 1 ]; then
-    /usr/sbin/systemsetup -settimezone "$tz"
-fi
-while IFS= read -r svc; do
-    if [ -n "$svc" ]; then
-        /usr/sbin/networksetup -setv6off "$svc"
+    ROOT_OK=0
+    if [ "$FROM_APP" -eq 1 ]; then
+        printf -v ROOT_CMD '%q ' /bin/bash "$REPO/installer/bootstrap-root.sh" \
+            "$STAGE" "$REPO" "$LOG_DIR" "$TZV" "$SET_TZ" "$V6_FILE"
+        APPLE_CMD=${ROOT_CMD//\\/\\\\}
+        APPLE_CMD=${APPLE_CMD//\"/\\\"}
+        if /usr/bin/osascript -e "do shell script \"$APPLE_CMD\" with administrator privileges"; then
+            ROOT_OK=1
+        fi
+    elif sudo /bin/bash "$REPO/installer/bootstrap-root.sh" \
+        "$STAGE" "$REPO" "$LOG_DIR" "$TZV" "$SET_TZ" "$V6_FILE"; then
+        ROOT_OK=1
     fi
-done <<< "$v6"
-dscacheutil -flushcache
-killall -HUP mDNSResponder 2>/dev/null || true
-ROOT_INSTALL
     rm -rf "$STAGE"
+    rm -f "$V6_FILE"
+    if [ "$ROOT_OK" -eq 1 ]; then
+        echo "✓ 系统级配置完成"
+    else
+        echo "✗ 系统级配置被取消或失败,守护进程尚未完整安装"
+        [ "$FROM_APP" -eq 1 ] && exit 1
+    fi
 
     # 自动更新:用户态 LaunchAgent(每12小时),不走 root,降低供应链风险
     mkdir -p "$H/Library/LaunchAgents"
@@ -560,10 +580,15 @@ echo "=================================="
 
 echo ""
 echo "=================================="
-echo "  ✅ 安装完成!"
-echo "  使用: 双击桌面「Claude 环境检查器」"
-echo "  首次使用: 打开后选账号A(自动收编当前登录)"
-echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
-echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"
+NEW_CORE_INSTALLED=0
+if [ "$FROM_APP" -eq 1 ]; then
+    echo "  ✅ 系统组件安装完成,返回 App 继续检查"
+else
+    echo "  ✅ 安装完成!"
+    echo "  使用: 双击桌面「Claude 环境检查器」"
+    echo "  首次使用: 打开后选账号A(自动收编当前登录)"
+    echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
+    echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"
+fi
 echo "=================================="
-read -n 1 -s -r -p "按任意键关闭窗口..."
+if [ "$FROM_APP" -eq 0 ]; then read -n 1 -s -r -p "按任意键关闭窗口..."; fi

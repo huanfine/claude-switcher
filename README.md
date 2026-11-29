@@ -83,13 +83,15 @@
 
 ## 安装
 
-### 装到另一台机器：一个包搞定（推荐）
+### 装到另一台机器：拖入应用程序就行（推荐）
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，**无需解压**，再双击映像里醒目的 `INSTALL.command`，按提示确认代理组 / 地区、输入一次开机密码，桌面就出现「Claude 环境检查器」。不能打开 DMG 时，也可以用同版本 `*-macos-universal-full.zip`，解压后执行同样的 `INSTALL.command`。
+从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「Applications」**，然后首次打开 App。App 会先校验内嵌的核心脚本、STUN 探针、守护与安装器，再自动安装系统组件；按 macOS 提示输入一次管理员密码，完成后自动继续环境检查。
 
-这一个包里已经带上编译好的 App、核心脚本、守护进程与安装器：**不用装 Xcode、不用挑包、不用再跑升级命令**。目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制） / python3 / 一个正在运行的代理客户端 / Claude 桌面版。App 是 ad-hoc 签名、未公证，首次被系统拦下时右键点 `INSTALL.command` →「打开」即可（入口会尝试清掉下载带来的隔离属性）。
+不能打开 DMG 时，下载同版本 `*-macos-universal-full.zip`，解压后同样把 App 拖入「应用程序」。**不需要双击命令、不需要解压隐藏目录、不需要另装 installer-kit、不需要 Xcode。**
 
-> **只认 `INSTALL.command` 这一个入口。** DMG 打开后只显示安装入口和说明，完整安装内容放在隐藏目录，由入口直接调用，不需要先解压文件夹。ZIP 版所有文件名都是纯 ASCII，根目录同样只有这一个 `.command`。macOS 自带的「归档实用工具」会把旧包里的中文名解成 `ä¸é®åè£.command` 之类，即使 zip 写了 UTF-8 标记也一样——那个文件点不开，也不是入口，**别双击、别在终端里粘贴它**。已经解压了带 `INSTALL.command` 的包无需重下，在该目录执行 `./INSTALL.command` 即可。详见映像内或包内的 `README-INSTALL.txt`。
+目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制） / python3 / 一个正在运行的代理客户端 / Claude 桌面版，且当前出口不能是 CN。App 与核心、守护处于同一发布版本；已有核心时不会重复安装，也不会删除账号槽位、快照或代理配置。
+
+> App 是 ad-hoc 签名、未公证。首次被 Gatekeeper 拦截时，右键点 App →「打开」→ 再确认一次。若安装时未识别到 Clash Verge `select` 代理组，或检测到多个组，App 不会猜测应使用哪一个；请改用 `*-installer-kit.zip` 根目录的 `INSTALL.command` 手动指定。
 
 **不要从旧上游 `YOURSJEYO/claude-switcher` 的 Release 下载**：那里的核心脚本不认识 `node-scan` / `slot-node`，装完点节点扫描会报「脚本执行失败（退出码 2）」。
 
@@ -101,36 +103,32 @@ shasum -a 256 -c SHA256SUMS-release.txt
 ~/.local/bin/claude-switch.sh help | grep -E 'node-scan|slot-node'
 ```
 
-只有特殊场景才需要其它包：
+其它包只用于特殊场景：
 
 | 文件 | 什么时候用 |
 | --- | --- |
-| `*-installer-kit.zip` | 想从源码自己编译（需 Xcode 命令行工具） |
-| `*-app-only.dmg` / `.zip` | 只想换界面，核心脚本已经是新版 |
+| `*-installer-kit.zip` | 从源码自己编译（需 Xcode），或手动指定多个代理组中的 Claude 专用组 |
+| `*-app-only.dmg` / `.zip` | 同样是自包含 App；已有核心时只换界面，核心缺失时也会自动安装 |
 | `scripts/upgrade-core.sh` | 旧机器只升级核心，不碰账号数据 |
 | `*-windows.zip` / `*-linux.tar.gz` | Windows / Linux Beta |
 
-> `*-installer-kit.zip` 里仍有 `installer/安装.command` 一类中文名文件，解压后可能显示成乱码；kit 同样**只认根目录的 `INSTALL.command`**，别去点 `installer/` 下的乱码文件。
+> `*-installer-kit.zip` 里仍有 `installer/安装.command` 一类中文名文件，解压后可能显示成乱码；kit 只认根目录的 `INSTALL.command`，别去点 `installer/` 下的乱码文件。
 
 ### 已装过旧版：怎么升级
 
-要看这一版改了哪一半。`1.8.7-dev` 修「点了一键修复却没修好」时，**同时改了菜单栏 App 的二进制和 `~/.local/bin/claude-switch.sh` 核心脚本**，那种情况下只跑 `scripts/upgrade-core.sh`、或只装 `*-app-only.*`，都只修到一半；而只改核心脚本的版本（如 `1.8.8-dev`）升核心即可。
-
-不确定时一律重跑一体化包，最省事也最不容易漏：
+推荐直接换用自包含 App：
 
 1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`。
-2. 双击打开映像，再双击根目录的 `INSTALL.command`，按提示输入一次开机密码；ZIP 版则解压后执行同一个入口。安装器会覆盖桌面 App、核心脚本与守护进程，**不会删除账号槽位数据、快照或代理配置**。
-3. 完全退出菜单栏的旧 App 再重新打开，确认两处版本：
+2. 将新 App 拖入「应用程序」覆盖旧版；完全退出菜单栏旧 App 后重新打开。已有核心时不会重装守护，只需按界面提示处理核心版本差异。
+3. 核对 App 版本与 Release 一致；核心哈希应与在线 `SHA256SUMS` 一致：
 
 ```bash
-plutil -extract CFBundleShortVersionString raw "$HOME/Desktop/Claude 环境检查器.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
-App 版本号应与 Release 页面一致，核心脚本哈希应与 `SHA256SUMS` 那一行一致。**别照抄文档里写死的哈希**——核心脚本每次修复都会变。
-
-装好后再点一次「一键修复」。新界面会把「脚本压根没跑起来 / 修好了几项但收尾复测没过 / 这一项脚本本来就修不了」分开写清楚，不再一律显示「脚本执行失败」。若仍不行，下载同版本 `*-macos-universal-full.zip` 并解压，在该目录跑 `bash scripts/diagnose-fix.sh`，把桌面生成的 `claude-fix-diagnosis.txt` 发回来，里面有逐步 `FIX:` 输出和真实退出码。
+**别照抄文档里写死的哈希**——核心脚本每次修复都会变。只改核心脚本的版本仍可用 `scripts/upgrade-core.sh` 升级；同时改了 App 与核心的版本，推荐直接拖入新版 App。升级完成后点一次「一键修复」。
 
 ### 从源码安装
 
@@ -148,7 +146,7 @@ Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README
 
 ## 新界面 + 旧核心脚本（扫描报「退出码 2」）
 
-`*-app-only.zip` / `*.dmg` 只替换界面，**不会**更新 `~/.local/bin/claude-switch.sh`。这时候点节点扫描会看到：
+`*-app-only.zip` / `*.dmg` 也是自包含 App：**核心缺失时会自动安装同版核心；已有旧核心时只换界面，不会自动覆盖旧核心**。这时候点节点扫描会看到：
 
 ```
 扫描失败：脚本执行失败（退出码 2）
@@ -185,14 +183,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/mai
 
 App 是 `LSUIElement`，**设计上就不常驻程序坞**，唯一常驻入口是菜单栏那一项。菜单栏塞满时 macOS 会静默折叠多余的项，于是看起来像「双击了但什么都没发生」。两条退路：
 
-- **双击桌面上的「Claude 环境检查器」** → 直接打开主窗口（不会另起一个进程）。
+- 从「应用程序」双击「Claude 环境检查器」→ 直接打开主窗口（不会另起一个进程）。
 - 想在程序坞也留一个入口：菜单里勾「在程序坞显示图标」，或执行
 
 ```bash
 defaults write local.claude-switcher showInDock -bool true
 ```
 
-桌面上的 App 图标显示成空白，通常是 Finder 图标缓存没跟上（安装器会 `rm -rf` 再同名重建）。1.8.9 起安装器会 `touch` 并重新向 LaunchServices 登记；更早的版本可以手动 `killall Finder`。图标文件本身没坏：`AppIcon.icns` 有 10 个尺寸、约 677 KB，自检的 `icns_bytes` 会打出来。
+「应用程序」里的 App 图标显示成空白，通常是 Finder 图标缓存没跟上：移除旧 App，重新从 DMG 拖入，再 `touch "/Applications/Claude 环境检查器.app"` 并重新打开。图标文件本身没坏：`AppIcon.icns` 有 10 个尺寸、约 677 KB，自检的 `icns_bytes` 会打出来。
 
 ## 当前节点不支持 UDP（WebRTC 与「规则置顶」一起红）
 

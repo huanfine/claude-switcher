@@ -11,6 +11,7 @@ shasum -a 256 \
     daemons/local.tz-watchdog.plist \
     daemons/local.claude-update.plist \
     installer/安装.command \
+    installer/bootstrap-root.sh \
     installer/卸载.command \
     scripts/upgrade-core.sh \
     scripts/diagnose-fix.sh \

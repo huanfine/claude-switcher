@@ -45,9 +45,10 @@ class DaemonContractTests(unittest.TestCase):
     def test_installer_disables_ipv6_on_every_service(self):
         """换一台走 Ethernet 的机器,只关 Wi-Fi 等于没关 IPv6。"""
         text = (ROOT / "installer/安装.command").read_text(encoding="utf-8")
+        root_helper = (ROOT / "installer/bootstrap-root.sh").read_text(encoding="utf-8")
         self.assertIn("ipv6_on_services()", text)
         self.assertIn("listallnetworkservices", text)
-        self.assertIn("setv6off", text)
+        self.assertIn("setv6off", root_helper)
         self.assertNotIn("setv6off Wi-Fi", text)
         self.assertNotIn("getinfo Wi-Fi", text)
 
@@ -74,14 +75,17 @@ class DaemonContractTests(unittest.TestCase):
         text = (ROOT / "installer/安装.command").read_text(encoding="utf-8")
         self.assertNotIn('cp "$REPO/daemons/local.claude-bodyguard.plist" '
                          '"$REPO/daemons/local.tz-watchdog.plist" "$H/.local/bin/"', text)
-        self.assertIn('"$repo/daemons/local.claude-bodyguard.plist"', text)
+        self.assertIn('"$repo/daemons/local.claude-bodyguard.plist"',
+                      (ROOT / "installer/bootstrap-root.sh").read_text(encoding="utf-8"))
 
     def test_installer_root_commands_are_not_concatenated_shell_source(self):
         text = (ROOT / "installer/安装.command").read_text(encoding="utf-8")
-        self.assertIn("sudo /bin/bash -s --", text)
-        self.assertIn("<<'ROOT_INSTALL'", text)
+        self.assertIn('sudo /bin/bash "$REPO/installer/bootstrap-root.sh"', text)
+        self.assertIn("with administrator privileges", text)
+        self.assertIn("printf -v ROOT_CMD '%q '", text)
         self.assertNotIn("SYSCMDS=", text)
         self.assertNotIn('sudo bash -c "$SYSCMDS"', text)
+        self.assertNotIn("<<'ROOT_INSTALL'", text)
 
     def test_core_syncs_root_target_instead_of_rewriting_watchdog(self):
         text = CORE.read_text(encoding="utf-8")
@@ -139,27 +143,22 @@ class RootInstallerTests(unittest.TestCase):
         path.chmod(0o755)
 
     def root_body(self):
-        text = self.INSTALLER.read_text(encoding="utf-8")
-        marker = "    sudo /bin/bash -s --"
-        if marker not in text or "<<'ROOT_INSTALL'" not in text:
-            return ""
-        start = text.index(marker)
-        start = text.index("\n", start) + 1
-        end = text.index("\nROOT_INSTALL", start)
-        body = text[start:end]
-        body = body.replace("/Library/Application Support/claude-switcher", str(self.appdir))
-        body = body.replace("/Library/LaunchDaemons", str(self.daemons))
-        body = body.replace("/usr/share/zoneinfo", str(self.zoneinfo))
-        body = body.replace("/usr/sbin/systemsetup", str(self.bin / "systemsetup"))
-        body = body.replace("/usr/sbin/networksetup", str(self.bin / "networksetup"))
-        return body
+        text = (ROOT / "installer/bootstrap-root.sh").read_text(encoding="utf-8")
+        text = text.replace("/Library/Application Support/claude-switcher", str(self.appdir))
+        text = text.replace("/Library/LaunchDaemons", str(self.daemons))
+        text = text.replace("/usr/share/zoneinfo", str(self.zoneinfo))
+        text = text.replace("/usr/sbin/systemsetup", str(self.bin / "systemsetup"))
+        text = text.replace("/usr/sbin/networksetup", str(self.bin / "networksetup"))
+        return text
 
     def run_root(self, timezone="America/New_York", set_tz="1", services=""):
         env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.defpath,
                    ROOT_CALLS=str(self.calls))
+        v6_file = self.base / "ipv6-services"
+        v6_file.write_text(services, encoding="utf-8")
         return subprocess.run(
             ["/bin/bash", "-s", "--", str(self.stage), str(self.repo), str(self.logs),
-             timezone, set_tz, services],
+             timezone, set_tz, str(v6_file)],
             input=self.root_body(), text=True, capture_output=True, env=env, timeout=30)
 
     def test_special_character_paths_and_services_remain_single_arguments(self):

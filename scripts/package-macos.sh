@@ -28,7 +28,7 @@ ZIP="$BUILD/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-app-only.zip"
 DMG="$BUILD/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-app-only.dmg"
 KIT_NAME="ClaudeSwitcher-$VERSION"
 KIT_ZIP="$BUILD/ClaudeSwitcher-$VERSION-installer-kit.zip"
-# 一体化包:kit 的全部内容 + 编译好的 App + 双击即装的入口,别的机器只需这一个文件。
+# 完整包:一个内嵌核心/守护/安装器的自包含 App,拖入 Applications 后首次启动安装。
 FULL_NAME="ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full"
 FULL_ZIP="$BUILD/$FULL_NAME.zip"
 FULL_DMG="$BUILD/$FULL_NAME.dmg"
@@ -94,20 +94,36 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-if codesign --force --deep -s - "$APP" >/dev/null 2>&1; then
-    echo "✓ ad-hoc 签名完成"
-else
-    echo "⚠️ ad-hoc 签名失败，继续打包"
-fi
+echo "==> 内嵌可校验的系统安装组件"
+PAYLOAD="$APP/Contents/Resources/InstallerPayload"
+mkdir -p "$PAYLOAD/core" "$PAYLOAD/daemons" "$PAYLOAD/installer"
+ditto "$ROOT/core" "$PAYLOAD/core"
+ditto "$ROOT/daemons" "$PAYLOAD/daemons"
+ditto "$ROOT/installer" "$PAYLOAD/installer"
+cp "$ROOT/installer/安装.command" "$PAYLOAD/installer/install.command"
+rm -f "$PAYLOAD/installer/安装.command" "$PAYLOAD/installer/卸载.command" \
+      "$PAYLOAD/installer/uninstall.command"
+printf '%s\n' "$VERSION" > "$PAYLOAD/VERSION"
+chmod +x "$PAYLOAD/installer/install.command" "$PAYLOAD/installer/bootstrap-root.sh"
+(
+    cd "$PAYLOAD"
+    shasum -a 256 core/*.sh core/*.py daemons/* installer/install.command \
+        installer/bootstrap-root.sh VERSION > SHA256SUMS
+    shasum -a 256 -c SHA256SUMS >/dev/null
+) || { echo "✗ App 内嵌安装组件校验失败" >&2; exit 1; }
+
+codesign --force --deep -s - "$APP" >/dev/null 2>&1 \
+    || { echo "✗ App ad-hoc 签名失败" >&2; exit 1; }
+echo "✓ 内嵌组件校验通过,App 已签名"
 
 NOTE="$WORK/安装说明.txt"
 cat > "$NOTE" <<'NOTE_EOF'
-这是仅包含 macOS 界面 App 的安装包，不含核心脚本与守护进程。
+这是可直接拖入「应用程序」的完整 macOS App，已内嵌核心脚本、STUN 探针和系统守护。
 
-首次使用请下载 installer-kit.zip，解压后双击 installer/安装.command。
-若已安装过核心脚本，可把本 App 拖入「应用程序」覆盖旧版界面。
-
-未安装核心脚本时，App 会提示「还差一步：安装核心脚本」并提供下载入口。
+安装：将「Claude 环境检查器.app」拖入「应用程序」，首次打开时按提示输入一次管理员密码。
+App 会校验内嵌组件，再自动安装核心与守护并继续环境检查；不需要 Xcode 或 installer-kit。
+若已安装过旧版核心，App 不会重复安装；需要重装时可先移除旧核心后重新打开。
+未签名公证，首次打开如被系统拦截，请右键点 App 并选择「打开」。
 NOTE_EOF
 
 echo "==> 生成 macOS zip(app-only)"
@@ -163,24 +179,21 @@ ASCII_EOF
 cat > "$KIT_ROOT/README-INSTALL.txt" <<'ASCII_EOF'
 INSTALL - read this first / 先看这里
 
-下载的是 .dmg:双击打开磁盘映像,无需解压,再双击里面的 INSTALL.command。
-下载的是 .zip:先解压,再双击里面的 INSTALL.command。
+下载的是 *-full.dmg:双击打开磁盘映像,把「Claude 环境检查器.app」拖进「应用程序」。
+下载的是 *-full.zip:解压后,把「Claude 环境检查器.app」拖进「应用程序」。
 
-只认 INSTALL.command 这一个入口,双击它。
-首次被系统拦下:右键 -> 打开 -> 再点「打开」。
-按提示确认代理组 / 地区,输入一次开机密码,桌面出现「Claude 环境检查器」。
+只有 installer-kit 才需要双击 INSTALL.command;完整安装包没有命令入口。
+首次被系统拦下:右键 App -> 打开 -> 再点「打开」。
+首次打开完整包时,App 会校验内嵌组件,安装核心与守护,并按提示请求一次管理员密码。
+安装完成后自动继续环境检查,不需要 Xcode 或其他下载。
 
-Only double-click INSTALL.command. If you downloaded a .dmg, open the image first;
-there is nothing to unzip. Ignore every other .command file in an old folder,
-especially ones whose names look garbled (a...command) - they cannot be opened.
-Never paste a garbled name into a terminal.
+Only the installer-kit uses INSTALL.command. For *-full.dmg, drag the app to Applications.
+For *-full.zip, unzip it and drag the app to Applications. The full package installs
+its bundled core and daemons on first launch after one administrator authorization.
 
-一体化包(*-full.dmg / *-full.zip)已经带上编译好的 App、核心脚本、守护进程与安装器:
+完整包(*-full.dmg / *-full.zip)直接拖 App 进「应用程序」,首次打开自动安装:
 不需要 Xcode、不需要另下别的包、不需要再跑升级命令。
 Needs macOS 13+, Apple Silicon or Intel, python3, a running proxy client, Claude desktop.
-
-一体化包(*-full.zip)内所有文件名均为 ASCII,解压后不会出现乱码。
-安装入口及其内部路径全是 ASCII,不受解压工具影响。
 
 装好后若「一键修复」看起来没生效,进入本目录在终端跑一次:
   bash scripts/diagnose-fix.sh
@@ -205,6 +218,7 @@ for ITEM in \
     README.md README.en.md AGENTS.md SECURITY.md LICENSE SHA256SUMS VERSION \
     INSTALL.command README-INSTALL.txt installer/install.command \
     core/claude-switch.sh core/stun-probe.py daemons/claude-bodyguard.sh installer/安装.command \
+    installer/bootstrap-root.sh \
     app/main.swift assets/icon-2048.png docs/screenshot.png \
     scripts/upgrade-core.sh scripts/diagnose-fix.sh scripts/diagnose-install.sh; do
     if [ ! -e "$KIT_ROOT/$ITEM" ]; then
@@ -214,99 +228,23 @@ for ITEM in \
 done
 python3 "$ROOT/scripts/make-zip.py" "$KIT_ROOT" "$KIT_ZIP" "$KIT_NAME"
 
-echo "==> 生成一体化安装包 ($ARCH_LABEL, 免编译)"
-# 不再让别的机器在 kit / app-only / 升级脚本之间做选择题:
-# 一份包里同时带上编译好的 App、核心脚本、守护进程与安装器。
+echo "==> 生成完整自包含 ZIP ($ARCH_LABEL, 拖放安装)"
 FULL_ROOT="$WORK/$FULL_NAME"
-ditto "$KIT_ROOT" "$FULL_ROOT"
-# 随包 App 也用 ASCII 名;安装器会认出它,装到桌面时仍叫「Claude 环境检查器」。
-ditto "$APP" "$FULL_ROOT/ClaudeSwitcher.app"
-# 一体化包里不留任何中文文件名。macOS 归档实用工具会把中文名解成
-# 「ä¸é®åè£.command」之类,用户在 Finder 里看到那个乱码 .command 就会去点,
-# 点了又报 no such file or directory。只保留 INSTALL.command 这一个入口,
-# 从根上消灭「选错文件」的可能,而不是靠文档提醒用户别点。
-rm -f "$FULL_ROOT/installer/安装.command" "$FULL_ROOT/installer/卸载.command"
-# 仓库的 SHA256SUMS 列的是中文名安装器。一体化包只留 ASCII 名,清单也要同步
-# 改写,否则用户跑 shasum -c 会报两个文件找不到。两个文件都是 cp 出来的副本,
-# 内容逐字节相同,哈希不变,只换路径。
-python3 - "$ROOT/SHA256SUMS" "$FULL_ROOT/SHA256SUMS" <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-renames = {
-    "installer/安装.command": "installer/install.command",
-    "installer/卸载.command": "installer/uninstall.command",
-}
-out = []
-with open(src, encoding="utf-8") as f:
-    for line in f:
-        line = line.rstrip("\n")
-        digest, sep, path = line.partition("  ")
-        out.append(f"{digest}  {renames.get(path, path)}" if sep else line)
-with open(dst, "w", encoding="utf-8") as f:
-    f.write("\n".join(out) + "\n")
-PY
-( cd "$FULL_ROOT" && shasum -a 256 -c SHA256SUMS >/dev/null ) \
-    || { echo "✗ 一体化包内 SHA256SUMS 校验失败" >&2; exit 1; }
-chmod +x "$FULL_ROOT/INSTALL.command" \
-         "$FULL_ROOT/installer/install.command" "$FULL_ROOT/installer/uninstall.command" \
-         "$FULL_ROOT/scripts/upgrade-core.sh" "$FULL_ROOT/scripts/diagnose-fix.sh" \
-         "$FULL_ROOT/scripts/diagnose-install.sh"
-for ITEM in "INSTALL.command" "README-INSTALL.txt" \
-            "ClaudeSwitcher.app/Contents/MacOS/ClaudeSwitcher" \
-            "core/claude-switch.sh" "core/stun-probe.py" \
-            "daemons/claude-bodyguard.sh" "installer/install.command" \
-            "installer/uninstall.command" "scripts/upgrade-core.sh" \
-            "scripts/diagnose-fix.sh" "scripts/diagnose-install.sh" \
-            "VERSION" "SHA256SUMS"; do
-    if [ ! -e "$FULL_ROOT/$ITEM" ]; then
-        echo "✗ 一体化安装包缺少 $ITEM" >&2
-        exit 1
-    fi
-done
-for ITEM in "INSTALL.command" "installer/install.command" \
-            "installer/uninstall.command" "scripts/upgrade-core.sh" \
-            "scripts/diagnose-fix.sh" "scripts/diagnose-install.sh"; do
-    [ -x "$FULL_ROOT/$ITEM" ] || { echo "✗ $ITEM 不可执行" >&2; exit 1; }
-done
-# 构建期硬门禁:一体化包里只要还有一个非 ASCII 文件名,就直接打包失败。
-# 之前 1.8.5 版虽然给 zip 写了 UTF-8 标记,系统归档工具照样解成乱码。
-NON_ASCII="$(python3 - "$FULL_ROOT" <<'PY'
-import os, sys
-root = sys.argv[1]
-for base, dirs, files in os.walk(root):
-    for name in dirs + files:
-        if not name.isascii():
-            print(os.path.relpath(os.path.join(base, name), root))
-PY
-)"
-if [ -n "$NON_ASCII" ]; then
-    echo "✗ 一体化包里还有非 ASCII 文件名(解压会乱码):" >&2
-    echo "$NON_ASCII" >&2
-    exit 1
-fi
+mkdir -p "$FULL_ROOT"
+ditto "$APP" "$FULL_ROOT/Claude 环境检查器.app"
+cp "$NOTE" "$FULL_ROOT/安装说明.txt"
 python3 "$ROOT/scripts/make-zip.py" "$FULL_ROOT" "$FULL_ZIP" "$FULL_NAME"
 
-echo "==> 生成完整安装 DMG ($ARCH_LABEL, 无需解压)"
+echo "==> 生成完整安装 DMG ($ARCH_LABEL, 拖入应用程序)"
 FULL_DMG_STAGE="$WORK/full-dmg"
-PAYLOAD_DIR="$FULL_DMG_STAGE/.claude-switcher-install"
 mkdir -p "$FULL_DMG_STAGE"
-ditto "$FULL_ROOT" "$PAYLOAD_DIR"
-cp "$FULL_ROOT/README-INSTALL.txt" "$FULL_DMG_STAGE/README-INSTALL.txt"
-cat > "$FULL_DMG_STAGE/INSTALL.command" <<'DMG_ASCII_EOF'
-#!/bin/bash
-# DMG 里只露这一个入口;完整安装内容放在隐藏目录,避免用户先解压再找文件。
-HERE="$(cd "$(dirname "$0")" && pwd)"
-PAYLOAD="$HERE/.claude-switcher-install"
-if [ ! -f "$PAYLOAD/installer/install.command" ]; then
-    echo "✗ 安装内容不完整:请重新下载完整的 .dmg 文件。"
-    exit 1
-fi
-xattr -dr com.apple.quarantine "$PAYLOAD" 2>/dev/null || true
-exec bash "$PAYLOAD/installer/install.command"
-DMG_ASCII_EOF
-chmod +x "$FULL_DMG_STAGE/INSTALL.command"
-[ -x "$PAYLOAD_DIR/ClaudeSwitcher.app/Contents/MacOS/ClaudeSwitcher" ] \
-    || { echo "✗ 完整 DMG 缺少随包 App" >&2; exit 1; }
+ditto "$APP" "$FULL_DMG_STAGE/Claude 环境检查器.app"
+cp "$NOTE" "$FULL_DMG_STAGE/安装说明.txt"
+ln -s /Applications "$FULL_DMG_STAGE/Applications"
+[ -x "$FULL_DMG_STAGE/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ] \
+    || { echo "✗ 完整 DMG 缺少可执行 App" >&2; exit 1; }
+[ -f "$FULL_DMG_STAGE/Claude 环境检查器.app/Contents/Resources/InstallerPayload/SHA256SUMS" ] \
+    || { echo "✗ 完整 DMG 的 App 缺少内嵌安装组件" >&2; exit 1; }
 hdiutil create -quiet -volname "$APP_NAME" \
     -srcfolder "$FULL_DMG_STAGE" -ov -format UDZO "$FULL_DMG" >/dev/null
 

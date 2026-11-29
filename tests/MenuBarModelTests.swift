@@ -173,11 +173,61 @@ private final class Fixture {
                  + String(decoding: data, as: UTF8.self) + "\n")
     }
 
-    func vm(checkTimeout: TimeInterval = 2, operationTimeout: TimeInterval = 2) -> VM {
-        let model = VM(core: core.path, checkTimeout: checkTimeout, operationTimeout: operationTimeout)
+    func vm(checkTimeout: TimeInterval = 2, operationTimeout: TimeInterval = 2,
+            installTimeout: TimeInterval = 2, installer: URL? = nil) -> VM {
+        let model = VM(core: core.path, checkTimeout: checkTimeout,
+                       operationTimeout: operationTimeout, installTimeout: installTimeout,
+                       installer: installer)
         // 拦截记录指到夹具目录:真实路径里是本机真实历史,断言会随环境飘。
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
         return model
+    }
+
+    func missingCoreVM(installer: URL?) -> VM {
+        let model = VM(core: root.appendingPathComponent("installed-core.sh").path,
+                       checkTimeout: 2, operationTimeout: 2, installTimeout: 2,
+                       installer: installer)
+        model.incidentsPath = root.appendingPathComponent("incidents.log").path
+        return model
+    }
+
+    func installerPayload(succeeds: Bool = true, tamper: Bool = false) throws -> URL {
+        let payload = root.appendingPathComponent("InstallerPayload")
+        let installer = payload.appendingPathComponent("installer/install.command")
+        try FileManager.default.createDirectory(at: installer.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let target = root.appendingPathComponent("installed-core.sh").path
+        let source = core.path
+        var body = "#!/bin/bash\nprintf '%s\\n' \"$*\" > '\(root.path)/installer-args'\n"
+        body += succeeds
+            ? "cp '\(source)' '\(target)'\nchmod +x '\(target)'\necho 'INSTALL_OK'\n"
+            : "echo 'INSTALL_FAILED' >&2\nexit 1\n"
+        try body.write(to: installer, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installer.path)
+        let digest = try Self.sha256(installer)
+        try "\(digest)  installer/install.command\n"
+            .write(to: payload.appendingPathComponent("SHA256SUMS"), atomically: true, encoding: .utf8)
+        if tamper {
+            try "#!/bin/bash\ntouch '\(root.path)/tampered-installer-ran'\n"
+                .write(to: installer, atomically: true, encoding: .utf8)
+        }
+        return payload
+    }
+
+    private static func sha256(_ url: URL) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/shasum")
+        process.arguments = ["-a", "256", url.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let line = String(data: data, encoding: .utf8)?.split(separator: " ").first else {
+            throw TestFailure(description: "无法计算夹具 SHA256")
+        }
+        return String(line)
     }
 
     var rawCalls: [String] {
@@ -208,6 +258,45 @@ struct MenuBarModelTests {
             let name = CommandLine.arguments[1]
             let f = try Fixture()
             switch name {
+            case "bundled_installer_runs_on_first_launch":
+                let payload = try f.installerPayload()
+                let vm = f.missingCoreVM(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                let args = (try? String(contentsOf: f.root.appendingPathComponent("installer-args"),
+                                       encoding: .utf8)) ?? ""
+                try expect(args.trimmingCharacters(in: .whitespacesAndNewlines) == "--from-app",
+                           "首次启动必须调用内嵌安装器的 GUI 模式，实际 \(args)")
+                try expect(!vm.coreMissing && vm.phase == .ready,
+                           "安装成功后应自动继续检查，实际 coreMissing=\(vm.coreMissing) phase=\(vm.phase)")
+                try expect(f.calls.first == "checkdetail --json", "安装完成后应立刻审计")
+            case "bundled_installer_failure_is_actionable":
+                let payload = try f.installerPayload(succeeds: false)
+                let vm = f.missingCoreVM(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                try expect(vm.coreMissing && vm.phase == .failed, "安装失败必须保持未安装状态")
+                try expect(vm.banner.contains("安装失败") && vm.banner.contains("INSTALL_FAILED"),
+                           "失败原因要可见且可操作，实际 \(vm.banner)")
+                try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("installed-core.sh").path),
+                           "失败安装不得留下假装成功的核心")
+            case "bundled_installer_rejects_tampered_payload":
+                let payload = try f.installerPayload(tamper: true)
+                let vm = f.missingCoreVM(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                try expect(vm.coreMissing, "payload 校验失败不得继续安装")
+                try expect(vm.banner.contains("校验失败"), "应明确提示内嵌安装内容校验失败，实际 \(vm.banner)")
+                try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("tampered-installer-ran").path),
+                           "被篡改的安装器不得执行")
+            case "existing_core_skips_bundled_installer":
+                let payload = try f.installerPayload()
+                let vm = f.vm(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("installer-args").path),
+                           "已有核心时不得重复安装")
+                try expect(vm.phase == .ready, "已有核心应正常检查")
             case "startup_once":
                 let vm = f.vm()
                 vm.start(); vm.start()

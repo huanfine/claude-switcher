@@ -8,7 +8,7 @@
 
 ## 你的任务
 
-帮助用户在 macOS 上安装并配置「Claude 环境检查器」：一个带环境安检的 Claude 账号启动/切换工具。目标状态是：**用户双击桌面图标，16 项检查均已完成，硬性安全项全部通过；仅用户显式配置的非关键项可显示跳过或警告，且可以正常启动 Claude**。
+帮助用户在 macOS 上安装并配置「Claude 环境检查器」：一个带环境安检的 Claude 账号启动/切换工具。目标状态是：**用户把 App 拖入「应用程序」后首次打开，16 项检查均已完成，硬性安全项全部通过；仅用户显式配置的非关键项可显示跳过或警告，且可以正常启动 Claude**。
 
 ## 开始之前：必须先确认的前置条件
 
@@ -52,7 +52,11 @@
 
 ## 安装步骤
 
-首选引导用户运行安装器（双击 `installer/安装.command`，或终端执行它）。如果安装器环境受限，按下面的手动等效步骤执行：
+首选引导用户下载 Releases 的 `*-full.dmg`，把「Claude 环境检查器.app」拖入「应用程序」。首次打开时 App 会校验 `Contents/Resources/InstallerPayload/SHA256SUMS`，再以 `installer/install.command --from-app` 安装核心与守护，通过一次管理员授权完成后自动继续检查。完整包不再提供 `INSTALL.command` 或隐藏安装目录；`--from-app` 不复制或编译 App、不结束当前 App、不等待终端输入。
+
+`*-full.zip` 解压后同样拖 App 安装。只有需要现场编译或在多个代理组中手动选择时，才使用 installer-kit 的 `INSTALL.command`。App 模式遇到多个代理组或地区探测失败会明确退出，绝不静默猜测；管理员授权取消会回滚本次新建的核心文件。
+
+以下手动等效步骤用于安装器环境受限时的排障：
 
 1. 把 `core/claude-switch.sh` 复制为 `~/.local/bin/claude-switch.sh`（可执行），把 `core/stun-probe.py` 放到 `~/.claude-switcher/`。**核心脚本原样落地，不要再用 sed 改写它**——环境值走下一步的 `env.json`
 2. 探测代理客户端，用 `claude-switch.sh _support env-set "proxy_mode=..."` 写进 `~/.claude-switcher/env.json`：存在 Clash Verge 配置目录 → `clash-verge`；否则 `scutil --nc list` 有 Shadowrocket VPN 配置 → `shadowrocket`；都没有则让用户在 clash-verge/flclash/shadowrocket/sing-box/clashx/surge/auto 中选择

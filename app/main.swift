@@ -475,6 +475,8 @@ final class VM: ObservableObject {
     /// 公告仓库:启动读缓存渲染,后台调核心 `announcements check` 刷新(TTL 内不打网络)。
     let announcements = AnnouncementStore()
     @Published private(set) var coreMissing = false
+    @Published private(set) var installing = false
+    @Published private(set) var installMessage = ""
     @Published private(set) var currentClient = ""
     /// Claude 桌面版此刻是否在运行。
     ///
@@ -630,8 +632,11 @@ final class VM: ObservableObject {
     ]
 
     let core: String
+    private let installer: URL?
     private let checkTimeout: TimeInterval
     private let operationTimeout: TimeInterval
+    private let installTimeout: TimeInterval
+    private var bootstrapInFlight = false
     private var started = false
     private var switchRequested = false
     private var checkingUpdate = false
@@ -642,13 +647,18 @@ final class VM: ObservableObject {
     var onIntercepted: (() -> Void)?
 
     init(core: String = NSHomeDirectory() + "/.local/bin/claude-switch.sh",
-         checkTimeout: TimeInterval = 45, operationTimeout: TimeInterval = 180) {
+         checkTimeout: TimeInterval = 45, operationTimeout: TimeInterval = 180,
+         installTimeout: TimeInterval = 600,
+         installer: URL? = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload")) {
         self.core = core
+        self.installer = installer
         self.checkTimeout = checkTimeout
         self.operationTimeout = operationTimeout
+        self.installTimeout = installTimeout
     }
 
-    var canQuit: Bool { !switchRequested && phase != .fixing && phase != .switching }
+    var canQuit: Bool { !switchRequested && !installing && phase != .fixing && phase != .switching }
+    var bundledInstallerAvailable: Bool { installer != nil }
 
     /// 只因为「没配好」而不通过,没有真正的安全项失败。两者提示语必须分开:
     /// 混成一句「存在未通过项」,用户会去排查安全问题,而实际只要补齐配置。
@@ -725,6 +735,15 @@ final class VM: ObservableObject {
                      onLine: ((String) -> Void)? = nil,
                      onStart: ((Process) -> Void)? = nil,
                      done: @escaping (CoreResult) -> Void) {
+        runCommand("/bin/bash", [core] + args, timeout: timeout,
+                   onLine: onLine, onStart: onStart, done: done)
+    }
+
+    private func runCommand(_ executable: String, _ args: [String], timeout: TimeInterval = 45,
+                            directory: URL? = nil,
+                            onLine: ((String) -> Void)? = nil,
+                            onStart: ((Process) -> Void)? = nil,
+                            done: @escaping (CoreResult) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("switcher-out-\(UUID().uuidString).txt")
             guard FileManager.default.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o600]),
@@ -737,8 +756,9 @@ final class VM: ObservableObject {
                 try? FileManager.default.removeItem(at: tmp)
             }
             let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = [self.core] + args
+            p.executableURL = URL(fileURLWithPath: executable)
+            p.arguments = args
+            p.currentDirectoryURL = directory
             // 从 Finder / LaunchAgent 启动的 App 继承的是 launchd 的极简 PATH
             // (/usr/bin:/bin:/usr/sbin:/sbin)。终端里能用的 brew、python.org
             // 解释器和代理 CLI 在 App 里全都不在 PATH 上,fix 会在前置校验里
@@ -925,7 +945,11 @@ final class VM: ObservableObject {
         loadIncidents()
         loadRTT()
         loadUpdateRollback()
-        if !coreAvailable() { markCoreMissing(); return }
+        if !coreAvailable() {
+            isBusy = true
+            installBundledCore { _ in self.isBusy = false }
+            return
+        }
         isBusy = true
         checkEnvironment { _ in self.isBusy = false }
     }
@@ -1200,12 +1224,81 @@ final class VM: ObservableObject {
 
     private func markCoreMissing() {
         coreMissing = true
+        installing = false
+        bootstrapInFlight = false
+        installMessage = ""
         phase = .failed
         lastCheckSummary = "未安装核心脚本"
-        banner = "未安装核心脚本：请下载 installer-kit 安装包并双击 installer/安装.command，或运行源码安装"
+        banner = installer == nil
+            ? "此 App 未内嵌系统组件，请从 Releases 下载完整安装包后重新拖入 Applications。"
+            : "系统组件尚未安装，App 将自动安装核心脚本与系统守护。"
         for i in rows.indices {
             rows[i].state = .fail
             rows[i].detail = "未安装核心脚本"
+        }
+    }
+
+    private func failBundledInstall(_ message: String, done: @escaping (Bool) -> Void) {
+        markCoreMissing()
+        banner = message
+        done(false)
+    }
+
+    func retryInstallation() {
+        guard !isBusy else { return }
+        refresh()
+    }
+
+    private func installBundledCore(done: @escaping (Bool) -> Void) {
+        guard !bootstrapInFlight else { done(false); return }
+        guard let installer else {
+            markCoreMissing()
+            done(false)
+            return
+        }
+        let script = installer.appendingPathComponent("installer/install.command")
+        let sums = installer.appendingPathComponent("SHA256SUMS")
+        guard FileManager.default.isExecutableFile(atPath: script.path),
+              FileManager.default.isReadableFile(atPath: sums.path) else {
+            failBundledInstall("内嵌安装内容不完整，请重新下载完整安装包。", done: done)
+            return
+        }
+
+        bootstrapInFlight = true
+        installing = true
+        coreMissing = true
+        phase = .checking
+        lastCheckSummary = "安装系统组件"
+        banner = ""
+        installMessage = "正在校验内嵌安装内容…"
+        runCommand("/usr/bin/shasum", ["-a", "256", "-c", "SHA256SUMS"],
+                   timeout: 30, directory: installer) { result in
+            guard result.succeeded else {
+                self.failBundledInstall("内嵌安装内容校验失败，已停止安装；请重新下载完整安装包。", done: done)
+                return
+            }
+            self.installMessage = "正在安装核心脚本与系统守护…"
+            self.runCommand("/bin/bash", [script.path, "--from-app"], timeout: self.installTimeout,
+                            onLine: { line in
+                let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                self.installMessage = String(text.prefix(240))
+            }) { installed in
+                guard installed.succeeded else {
+                    let detail = installed.output.split(separator: "\n").last.map(String.init) ?? "未知错误"
+                    self.failBundledInstall("系统组件安装失败：\(detail)", done: done)
+                    return
+                }
+                guard self.coreAvailable() else {
+                    self.failBundledInstall("系统组件安装失败：安装器已结束，但核心脚本仍不存在。", done: done)
+                    return
+                }
+                self.installing = false
+                self.bootstrapInFlight = false
+                self.coreMissing = false
+                self.installMessage = ""
+                self.checkEnvironment(done: done)
+            }
         }
     }
 
@@ -1294,9 +1387,7 @@ final class VM: ObservableObject {
 
     private func checkEnvironment(done: @escaping (Bool) -> Void) {
         if !coreAvailable() {
-            markCoreMissing()
-            rechecking = []
-            done(false)
+            installBundledCore(done: done)
             return
         }
         coreMissing = false
@@ -3663,11 +3754,11 @@ struct ContentView: View {
     private var heroTitle: String {
         if vm.intercepted { return "已停止" }
         switch vm.phase {
-        case .checking: return "正在检查"
+        case .checking: return vm.installing ? "正在安装系统组件" : "正在检查"
         case .fixing: return "正在修复"
         case .switching: return "正在切换账号"
         case .done: return vm.banner.isEmpty ? "已切换" : vm.banner
-        case .failed: return vm.coreMissing ? "未安装核心脚本" : "检查未通过"
+        case .failed: return vm.coreMissing ? (vm.installing ? "正在安装系统组件" : "系统组件未就绪") : "检查未通过"
         case .ready: return "已守护"
         }
     }
@@ -3676,6 +3767,7 @@ struct ContentView: View {
         if vm.intercepted { return interceptedReason }
         switch vm.phase {
         case .checking:
+            if vm.installing { return vm.installMessage }
             // 结论句已经写了「正在逐项核对 N 项」,这里再来一句「正在核对 N 项
             // 环境指标」就是同一句话说两遍。检查中时元信息行留空。
             return ""
@@ -3686,7 +3778,9 @@ struct ContentView: View {
         case .done:
             return "账号 \(vm.current) 已就绪"
         case .failed:
-            if vm.coreMissing { return "请先安装 claude-switch.sh，装好后点右上角重新检查" }
+            if vm.coreMissing {
+                return vm.installing ? "安装期间请保持 App 打开" : "确认代理与 TUN 已开启，然后点击「重试安装」"
+            }
             return pendingSummary()
         case .ready:
             // 出口 IP、通过数都已经拆成 chip 和右侧计数,这里再说一遍是重复。
@@ -4622,37 +4716,43 @@ struct ContentView: View {
 
     private var setupPanel: some View {
         VStack(spacing: 10) {
-            Text("还没有安装核心脚本")
+            Text(vm.installing ? "正在安装系统组件" : "系统组件未就绪")
                 .font(Type.titleFont)
                 .foregroundColor(ClaudeTheme.ink)
-            Text(vm.banner)
+            Text(vm.installing ? vm.installMessage : vm.banner)
                 .font(Type.microFont)
                 .foregroundColor(ClaudeTheme.muted)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button {
-                    openInBrowser("https://github.com/huanfine/claude-switcher")
-                } label: {
-                    Text("打开项目主页")
-                        .font(Type.microLabelFont)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
+            if vm.installing {
+                ProgressView().controlSize(.small)
+            } else {
+                HStack(spacing: 8) {
+                    if vm.bundledInstallerAvailable {
+                        Button {
+                            vm.retryInstallation()
+                        } label: {
+                            Text("重试安装")
+                                .font(Type.microLabelFont)
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        openInBrowser("https://github.com/huanfine/claude-switcher/releases/latest")
+                    } label: {
+                        Text("下载完整安装包")
+                            .font(Type.microLabelFont)
+                            .foregroundColor(ClaudeTheme.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.inset))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                Button {
-                    openInBrowser("https://github.com/huanfine/claude-switcher#安装")
-                } label: {
-                    Text("安装说明")
-                        .font(Type.microLabelFont)
-                        .foregroundColor(ClaudeTheme.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.inset))
-                }
-                .buttonStyle(.plain)
             }
         }
         .frame(maxWidth: .infinity)

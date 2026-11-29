@@ -159,26 +159,38 @@ echo ""
 echo "[5] 诊断/安装脚本不许写死版本"
 for pair in "full:$FULL" "kit:$KIT"; do
     label="${pair%%:*}"; zip="${pair#*:}"
-    DIAG=$(entry_text "$zip" "/scripts/diagnose-install.sh")
-    if [ -z "$DIAG" ]; then
-        bad "$label 缺少 scripts/diagnose-install.sh"
-    elif printf '%s' "$DIAG" | grep -Eq 'expect_sha256=[0-9a-fA-F]{64}'; then
-        bad "$label 的 diagnose-install.sh 仍写死 expect_sha256"
-        note "写死的那个值迟早会和 main 分叉,升级成功的人会被判成版本不符"
+    if [ "$label" = "kit" ]; then
+        DIAG=$(entry_text "$zip" "/scripts/diagnose-install.sh")
+        if [ -z "$DIAG" ]; then
+            bad "kit 缺少 scripts/diagnose-install.sh"
+        elif printf '%s' "$DIAG" | grep -Eq 'expect_sha256=[0-9a-fA-F]{64}'; then
+            bad "kit 的 diagnose-install.sh 仍写死 expect_sha256"
+            note "写死的那个值迟早会和 main 分叉,升级成功的人会被判成版本不符"
+        else
+            ok "kit diagnose-install.sh 从 SHA256SUMS 取期望值"
+        fi
+        INST=$(entry_text "$zip" "/installer/install.command")
+        VERSION_ENTRY=$(entry_text "$zip" "/VERSION")
     else
-        ok "$label diagnose-install.sh 从 SHA256SUMS 取期望值"
+        INST=$(entry_text "$zip" "/InstallerPayload/installer/install.command")
+        VERSION_ENTRY=$(entry_text "$zip" "/InstallerPayload/VERSION")
     fi
-    INST=$(entry_text "$zip" "/installer/install.command")
     if [ -z "$INST" ]; then
         bad "$label 缺少 installer/install.command"
+    elif [ "$label" = "full" ]; then
+        if printf '%s' "$INST" | grep -Fq -- '--from-app'; then
+            ok "full 内嵌安装器支持 App 非交互安装"
+        else
+            bad "full 内嵌安装器不支持 --from-app"
+        fi
     elif printf '%s' "$INST" | grep -Eq 'CFBundleShortVersionString</key><string>1\.0<'; then
-        bad "$label 的安装器仍把版本写死 1.0"
+        bad "kit 的安装器仍把版本写死 1.0"
     else
-        ok "$label 安装器写真实版本"
+        ok "kit 安装器写真实版本"
     fi
-    if [ -z "$(entry_for "$zip" "/VERSION")" ]; then
+    if [ -z "$VERSION_ENTRY" ]; then
         bad "$label 缺少 VERSION 文件"
-    elif entry_text "$zip" "/VERSION" | grep -Fqx "$VERSION"; then
+    elif printf '%s' "$VERSION_ENTRY" | grep -Fqx "$VERSION"; then
         ok "$label 带 VERSION=$VERSION"
     else
         bad "$label 的 VERSION 内容不是 $VERSION"
@@ -194,11 +206,19 @@ for pair in "full:$FULL" "kit:$KIT"; do
     rm -rf "$TMP/$label"; mkdir -p "$TMP/$label"
     if unzip -q "$zip" -d "$TMP/$label" 2>/dev/null; then
         TOP=$(find "$TMP/$label" -mindepth 1 -maxdepth 1 -type d | head -1)
-        if ( cd "$TOP" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1 ); then
+        if [ "$label" = "full" ]; then
+            CHECK_DIR="$TOP/Claude 环境检查器.app/Contents/Resources/InstallerPayload"
+        else
+            CHECK_DIR="$TOP"
+        fi
+        if [ -f "$CHECK_DIR/SHA256SUMS" ] && \
+            ( cd "$CHECK_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1 ); then
             ok "$label 包内 shasum -c 通过"
         else
             bad "$label 包内 shasum -c 失败"
-            ( cd "$TOP" && shasum -a 256 -c SHA256SUMS 2>&1 | grep -v ': OK$' | head -3 | while read -r line; do note "$line"; done )
+            if [ -f "$CHECK_DIR/SHA256SUMS" ]; then
+                ( cd "$CHECK_DIR" && shasum -a 256 -c SHA256SUMS 2>&1 | grep -v ': OK$' | head -3 | while read -r line; do note "$line"; done )
+            fi
         fi
     else
         bad "$label 解压失败"
@@ -206,21 +226,34 @@ for pair in "full:$FULL" "kit:$KIT"; do
 done
 rm -rf "$TMP"
 
-# ---- 7. 完整 DMG 必须能直接安装,且内容与 ZIP 同源 ----
+# ---- 7. 完整 DMG 必须能直接拖入 Applications,且内容与 ZIP 同源 ----
 echo ""
 echo "[7] 完整安装 DMG"
 DMG_MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/claude-release-dmg.XXXXXX")
 if hdiutil attach -quiet -nobrowse -readonly -mountpoint "$DMG_MOUNT" "$FULL_DMG" >/dev/null 2>&1; then
-    DMG_PAYLOAD="$DMG_MOUNT/.claude-switcher-install"
-    if [ -x "$DMG_MOUNT/INSTALL.command" ]; then
-        ok "DMG 根目录 INSTALL.command 可执行"
+    DMG_APP="$DMG_MOUNT/Claude 环境检查器.app"
+    DMG_PAYLOAD="$DMG_APP/Contents/Resources/InstallerPayload"
+    if [ -x "$DMG_APP/Contents/MacOS/ClaudeSwitcher" ]; then
+        ok "DMG 根目录可见 App 可执行"
     else
-        bad "DMG 根目录缺少可执行的 INSTALL.command"
+        bad "DMG 根目录缺少可执行的 Claude 环境检查器.app"
     fi
-    if [ -f "$DMG_PAYLOAD/installer/install.command" ]; then
-        ok "DMG 隐藏安装内容完整"
+    DMG_APPS_TARGET=$(readlink "$DMG_MOUNT/Applications" 2>/dev/null || true)
+    if [ "$DMG_APPS_TARGET" = "/Applications" ]; then
+        ok "DMG 提供 Applications 拖放别名"
     else
-        bad "DMG 缺少 .claude-switcher-install/installer/install.command"
+        bad "DMG 缺少指向 /Applications 的 Applications 别名"
+    fi
+    if [ -e "$DMG_MOUNT/INSTALL.command" ] || [ -e "$DMG_MOUNT/.claude-switcher-install" ]; then
+        bad "DMG 仍保留命令入口或隐藏安装目录"
+    else
+        ok "DMG 没有额外安装入口"
+    fi
+    if [ -x "$DMG_PAYLOAD/installer/install.command" ] && \
+        [ -x "$DMG_PAYLOAD/installer/bootstrap-root.sh" ]; then
+        ok "App 内嵌安装内容完整"
+    else
+        bad "App 缺少内嵌安装器或 root helper"
     fi
     DMG_CORE=$(shasum -a 256 "$DMG_PAYLOAD/core/claude-switch.sh" 2>/dev/null | awk '{print $1}')
     if [ "$DMG_CORE" = "$HEAD_CORE" ]; then
@@ -229,16 +262,16 @@ if hdiutil attach -quiet -nobrowse -readonly -mountpoint "$DMG_MOUNT" "$FULL_DMG
         bad "DMG 核心 ${DMG_CORE:-缺失} ≠ HEAD ${HEAD_CORE:0:12}…"
     fi
     DMG_APP_VER=$(plutil -extract CFBundleShortVersionString raw \
-        "$DMG_PAYLOAD/ClaudeSwitcher.app/Contents/Info.plist" 2>/dev/null)
+        "$DMG_APP/Contents/Info.plist" 2>/dev/null)
     if [ "$DMG_APP_VER" = "$VERSION" ]; then
         ok "DMG 内 App 版本 = $VERSION"
     else
         bad "DMG 内 App 版本 = ${DMG_APP_VER:-读不到},期望 $VERSION"
     fi
     if ( cd "$DMG_PAYLOAD" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1 ); then
-        ok "DMG 隐藏内容 shasum -c 通过"
+        ok "App 内嵌组件 shasum -c 通过"
     else
-        bad "DMG 隐藏内容 shasum -c 失败"
+        bad "App 内嵌组件 shasum -c 失败"
     fi
 else
     bad "完整 DMG 挂载失败"
