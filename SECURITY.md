@@ -2,7 +2,7 @@
 
 ## 支持版本
 
-仅支持 `main` 分支最新代码。自动更新机制（`claude-switch.sh update` / 每 12 小时 LaunchAgent）会持续把已安装版本对齐到 main，请保持该机制启用。
+仅支持 `main` 分支最新代码。核心更新通道会把已安装核心对齐到 `main`，用户态 LaunchAgent 每 12 小时检查并安装可用的核心与 App 更新；App 启动提示和手动「立即更新」不随后台开关关闭。请保持后台更新启用。
 
 ## 漏洞通报
 
@@ -14,7 +14,7 @@
 本项目把"防到什么程度"写在明处，不夸大：
 
 - **Kill-Switch 是进程级急停，不是防火墙级 fail-closed**。保镖以 10 秒周期巡检"内核进程 × TUN 网卡"双因子，从隧道断开到进程被杀存在已知时间窗口（TOCTOU）；窗口内恰好发出的数据包不在防护范围内。未来版本评估引入 pf 防火墙锚点做网络级 fail-closed
-- **自动更新的信任根是 GitHub 仓库本身**。每次更新前会对照仓库根的 `SHA256SUMS` 逐项校验 zip 工件（core 脚本 + daemons 模板 + installer），可防传输层篡改/中间人换包；但如果仓库账号本身被攻陷，校验清单和工件会同时被替换——这是目前的信任边界。维护侧的发布纪律：`core/`、`daemons/`、`installer/` 任何改动提交前必须运行 `scripts/gen-sums.sh` 重新生成 SHA256SUMS，二者永远同提交
+- **两条更新链的信任根都是 GitHub，但校验对象不同**。核心通道从仓库 `main` 取脚本，对照仓库根 `SHA256SUMS`，替换前做语法检查，替换后做环境回归自检；App 通道只接受 GitHub `latest` Release 的 app-only 包，对照随 Release 发布的 `SHA256SUMS-release.txt`，再校验 bundle 版本、可执行文件和签名，并用同卷原子替换换装。两条链均可防传输层篡改/中间人换包，但都无法抵御仓库或 Release 账号同时被攻陷——这是当前信任边界。维护侧必须让清单与对应工件同批发布；`core/`、`daemons/`、`installer/` 改动提交前运行 `scripts/gen-sums.sh`，不得为更新放宽哈希校验
 - **守护进程脚本 root 所有、用户态不可写**。保镖与时区巡检安装在 `/Library/Application Support/claude-switcher/`（root:wheel, 755），launchd 以 root 执行这些脚本，普通用户进程无法篡改其内容——本地权限提升面已收敛
 - **自动更新运行在用户态**（LaunchAgent），不再持有 root；需要 root 的守护脚本变更只提示用户运行安装器，绝不自动写系统目录
 

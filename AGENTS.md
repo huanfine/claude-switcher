@@ -173,6 +173,15 @@
 - **界面上的每一条结论都来自 `~/.local/bin/claude-switch.sh`，App 不内置任何判型。** 所以「App 里还显示机房 / 类型不明」这类反馈，第一步永远是 `shasum -a 256 ~/.local/bin/claude-switch.sh` 对一下 `SHA256SUMS`，而不是去改 App 或界面。2026-11-06 实测：同一台机器、同一个出口 `66.17.65.38`(AS3257)，旧核心报「疑似机房 · 70/100 类型不明」，仓库里的核心报「运营商未归类 · 100/100 住宅宽带」—— 同一次 `checkdetail`，只差脚本版本。桌面 App 停在 1.8.3-dev 而核心停在更早版本，是「改了没用」最常见的组合：App 只影响界面与交互，判据全在脚本里。
 - 别拿仓库里的新版核心往真实 `$HOME` 里跑来做「实机复核」：`check` / `checkdetail` 会写 `~/.claude-switcher/last-check.txt` 与 `iphistory.log`，把用户真实状态覆盖成一次测试的产物。要复核用临时 HOME（`HOME=/tmp/x bash core/claude-switch.sh checkdetail`，把 `env.json` 复制进去即可），跑完不留痕。
 
+## 更新编排契约（v1.8.17-dev 起）
+
+- 启动顺序是**核心准备 → 环境审计 → `update-check`**，不是启动即抢先下载。发现任一通道有新版，由 App 主动弹「版本更新」；用户点击「立即更新」后严格先 `update`、成功后再 `update-app`。核心失败不继续换 App；App 失败显示「App 更新失败（核心已更新）」，不能把部分完成当整体成功。App 换装不 kill 当前进程，退出重开才生效。
+- `update-check` 是双通道只读聚合：核心对齐仓库 `main` + 根 `SHA256SUMS`；App 对齐 GitHub `latest` Release 的 app-only 包 + `SHA256SUMS-release.txt`。固定输出 `CORE_UPDATE=current|available|error`、`APP_UPDATE=current|available|skipped|error`、`UPDATE_AVAILABLE=0|1`。两通道都执行，任一失败整体返回非零，同时保留另一通道结果；App 不靠退出码推断有无新版。
+- 更新执行期间 `updating + isBusy` 必须同时为真：`canQuit` 为 false，检查、修复、切换均被 busy guard 挡住，更新面板禁止交互关闭。成功、核心失败、App 失败三条出口都必须恢复两个状态，避免永久锁死或提前放行并发写操作。
+- 更新错误要保留**阶段 + 原始原因**。界面只过滤泛化的「脚本执行失败」，不能吞掉核心或 App 脚本给出的可操作信息；退出码成功也不够，还要核对 `OK:更新完成/已是最新版本` 与 `OK:App 已更新/已是最新` 的完成标记。
+- `app_auto_update` 只约束 LaunchAgent 的后台安装；关闭后启动检查、主动提示与手动更新仍可用。`update-hold` 也只暂停后台通道。App 连续两轮换装失败写 `app-update-disabled` 熔断后台通道，手动成功解除；核心回滚写 `update-rollback.txt`。磁盘余量低于 500MB 或 busy guard 命中时，后台本轮跳过。
+- 更新完成**不等于环境放行**。换核心或换 App 后仍走正常 `checkdetail`；不得以更新成功代替报告、租约或启动审计。回归见 `tests/test_app_update.py`（双通道不掩盖失败）与 `tests/test_menu_bar_model.py` 的 6 个更新场景（启动弹窗、顺序、分阶段失败、并发锁、检查失败）。
+
 ## WebRTC 策略自锁与 IP 评分的证据边界
 
 一次实测把三个看似独立的报障串成了同一条链：**当前节点是 HTTP 协议、运行时 `/proxies` 里 `udp:false`**。

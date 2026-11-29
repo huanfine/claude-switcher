@@ -82,11 +82,22 @@ lease                → claude-switcher-lease/1
 跨版本降级是显式设计：只有「退出码 2 + 老 usage」才判定核心过旧，普通失败不误判；
 旧核心忽略 `--json` 继续输出文本时，复用同一份输出走文本解析，不重复探测。
 
-更新是另一条独立编排链：App 完成核心准备与审计后运行 `update-check`，核心与 Release
-两个通道分别报告 `current / available / skipped / error`，任一检查失败都不能被另一通道掩盖。
-发现新版后由用户点击「立即更新」，依次执行 `update` → `update-app`；核心失败即停止，App 失败
-如实标注核心已经更新。两条更新链各自保留 SHA256、备份、自检与回滚，更新完成不等于环境审计放行，
-App 换装后也要重新启动并走正常检查。
+更新是另一条独立编排链：
+
+```
+启动准备 → 环境审计 → update-check → 发现新版则主动弹窗 → 用户点击
+           → update（仓库 main + 根 SHA256SUMS）
+           → update-app（latest Release + SHA256SUMS-release.txt）→ 退出重开
+```
+
+`update-check` 固定输出 `CORE_UPDATE=current|available|error`、
+`APP_UPDATE=current|available|skipped|error` 与 `UPDATE_AVAILABLE=0|1`。两个通道
+分别执行、任一失败整体非零，不能用一个通道的成功掩盖另一个失败。手动更新要求
+核心先成功，再进入 App 换装；App 失败属于部分完成，界面必须明确保留这一状态。
+执行期间 App 以 `updating + isBusy` 锁定检查、修复、切换和退出，所有结束路径都解锁；
+`app_auto_update=false` 或 `update-hold` 只关闭/暂停后台安装，不关闭启动提示与手动更新。
+两条更新链各自保留 SHA256、备份、自检与回滚；更新完成不等于环境审计放行，App 换装后
+也要重新启动并走正常检查。后台更新受 busy guard 与 500MB 最低磁盘余量约束。
 
 ## 5. 检查项的实际测量口径
 

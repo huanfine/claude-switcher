@@ -113,7 +113,7 @@ repository, command-line script, and build artifact name.
   instead of an error: no manually comparable candidates, keep the current
   state — switching there just swaps the exit IP.
 - **Proactive update prompt and one-click installation** — after startup finishes core preparation and the environment audit, the app checks for updates. If either the core or app has a new version, it opens an update sheet; **Update now** installs the core and then the app without a terminal command. SHA256 verification, core regression checks, backups, and rollback remain in place. Quit and reopen after the app bundle is replaced. A failed check keeps the concrete error, and success in one channel cannot hide failure in the other.
-- **Background automatic updates** — a user-level LaunchAgent checks and installs every 12 hours and verifies artifact hashes against `SHA256SUMS`. The post-update
+- **Background automatic updates** — a user-level LaunchAgent checks and installs every 12 hours, verifying the core against root `SHA256SUMS` and the app against the release's `SHA256SUMS-release.txt`. The post-update
   self-check is a **regression comparison**: a baseline is captured with the
   old core first, and an update only rolls back when an item that used to be
   `ok` fails under the new core. Problems the environment already had (or
@@ -208,6 +208,38 @@ The app version should match the release page, and the core hash should match th
 only the core can still use `scripts/upgrade-core.sh`; when both app and core
 change, replacing the self-contained app is the simplest path. Click Repair again
 after upgrading.
+
+### Check and update inside the app
+
+Since `1.8.17-dev`, after startup preparation and the environment audit finish,
+the app proactively checks two update channels:
+
+- **Core script** — tracks the repository's `main` branch, verifies the root
+  `SHA256SUMS`, and runs an environment regression check after replacement.
+- **App UI** — tracks the app-only artifact in the GitHub `latest` release and
+  verifies the release's `SHA256SUMS-release.txt`.
+
+If either channel has a new version, the app opens the **Version update** sheet.
+Choose **Update now** to update the core first, then download, verify, and atomically
+replace the app. No terminal command is required. Updating locks quitting, checks,
+repairs, and account switching. Replacing the bundle does not kill the running
+process: **quit and reopen to load the new UI**.
+
+**Background app updates** only controls the background installation channel that
+runs every 12 hours. Turning it off keeps startup notifications and manual
+**Update now** available. Likewise, `~/.claude-switcher/update-hold` pauses only
+background updates; manual updates still run.
+
+To check without replacing either runtime artifact:
+
+```bash
+~/.local/bin/claude-switch.sh update-check
+```
+
+This checks both channels. `CORE_UPDATE` / `APP_UPDATE` report `current`,
+`available`, or `error` (the app channel may be `skipped` when unavailable), and
+`UPDATE_AVAILABLE=1` means at least one channel has an update. If either check
+fails, the command returns non-zero while preserving the other channel's result.
 
 ### From source
 
@@ -399,6 +431,26 @@ back at the same button.
 >
 > Verify afterwards with `shasum -a 256 ~/.local/bin/claude-switch.sh` against the
 > repository `SHA256SUMS`.
+
+## Update checks and failures
+
+The update sheet keeps the concrete failing stage and original reason instead of
+collapsing every problem into "script execution failed".
+
+| Symptom | Meaning | What to do |
+|---|---|---|
+| "Update check failed" | At least one channel could not finish its version check; the other channel's result is preserved | Read the concrete reason, confirm GitHub, raw files, and Releases are reachable, then choose **Check again** |
+| "Core update failed" | Download, SHA256, syntax validation, or the post-update regression check failed; the app replacement is not attempted | The old core is preserved. Retry later or install the latest `*-full.dmg`. If a rollback notice appears, inspect `~/.claude-switcher/update-rollback.txt` |
+| "App update failed (core updated)" | The core succeeded, but the app download, verification, replacement, or self-check failed; the app rolls back while the core stays updated | Retry **Update now** after restoring network/disk access, or run `~/.local/bin/claude-switch.sh update-app` |
+| Background app updates are circuit-broken | Two consecutive app replacement failures disabled the background channel | Manual `update-app` still works and clears the breaker on success. Check free disk space and Release availability first |
+| Updated, but the UI is still old | The running process still has the previous bundle loaded | Quit from the shield menu and reopen; updating never force-terminates the app |
+| No startup update sheet | There is no update, the first audit is still running, or the update check failed | Open **Version update** from the menu and choose **Check again**. `update --check` alone does not check the app channel |
+
+App replacement is skipped when free disk space is below 500 MB or while a
+check, repair, or account switch is running. Wait for the current operation to
+finish, free some disk space, and retry. A successful update only means the
+artifacts are new; it is not an environment approval, and the normal audit still
+runs after reopening.
 
 ## Usage
 

@@ -80,7 +80,7 @@
 - **菜单栏常驻**：关窗口只隐藏、Dock 不显示图标；菜单显示当前槽位与最近检查结果。
 - **检查设置与脱敏诊断**：`checks.json` 控制 8 项非关键检查；客户端日志只记命令元数据，诊断包不含 IP、凭据、账号内容。
 - **主动提示与一键更新**：启动并完成核心准备、环境检查后会检查新版；发现核心或 App 更新时主动弹出更新面板，点「立即更新」即可依次更新核心和 App，不再需要复制终端命令。更新继续执行 SHA256 校验、核心回归自检、备份与失败回滚；App 换装完成后退出并重新打开生效。检查失败会保留具体原因，单通道失败不会被另一通道的成功掩盖。
-- **后台自动更新**：用户态 LaunchAgent 每 12 小时检查并安装，逐项校验 `SHA256SUMS`。自检是**回归对比**——换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚；环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚时原因写入 `~/.claude-switcher/update-rollback.txt`（App 会提示「上次更新被回滚」）。设置里的「后台自动更新 App」关闭后仍会主动提示、由用户手动更新。`touch ~/.claude-switcher/update-hold` 可让后台更新只报告不动手（手动更新不受影响）。
+- **后台自动更新**：用户态 LaunchAgent 每 12 小时检查并安装，核心对照根目录 `SHA256SUMS`，App 对照 Release 的 `SHA256SUMS-release.txt`。自检是**回归对比**——换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚；环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚时原因写入 `~/.claude-switcher/update-rollback.txt`（App 会提示「上次更新被回滚」）。设置里的「后台自动更新 App」关闭后仍会主动提示、由用户手动更新。`touch ~/.claude-switcher/update-hold` 可让后台更新只报告不动手（手动更新不受影响）。
 
 ## 安装
 
@@ -130,6 +130,25 @@ curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA25
 ```
 
 **别照抄文档里写死的哈希**——核心脚本每次修复都会变。只改核心脚本的版本仍可用 `scripts/upgrade-core.sh` 升级；同时改了 App 与核心的版本，推荐直接拖入新版 App。升级完成后点一次「一键修复」。
+
+### 在 App 内检查并更新
+
+从 `1.8.17-dev` 起，App 完成启动准备与环境检查后，会主动检查两个更新通道：
+
+- **核心脚本**：对齐仓库 `main`，校验仓库根目录的 `SHA256SUMS`，并在替换后做环境回归自检。
+- **App 界面**：对齐 GitHub `latest` Release 的 app-only 包，校验随 Release 提供的 `SHA256SUMS-release.txt`。
+
+发现任一新版会主动弹出「版本更新」面板。点**「立即更新」**后，App 先更新核心，成功后再下载、校验并原子替换 App；不需要复制终端命令。更新期间会禁止退出，也会暂停检查、修复和切换账号。App 换装不会强杀当前进程，**退出并重新打开后才是新界面**。
+
+设置里的**「后台自动更新 App」**只控制每 12 小时的后台安装通道。关闭后，启动提示和手动「立即更新」仍然可用；`~/.claude-switcher/update-hold` 也只暂停后台更新，手动更新不受影响。
+
+只想检查、不写入任何运行工件时，可运行：
+
+```bash
+~/.local/bin/claude-switch.sh update-check
+```
+
+它会同时检查核心与 App；`CORE_UPDATE` / `APP_UPDATE` 分别报告 `current`、`available` 或 `error`（App 不支持时可为 `skipped`），`UPDATE_AVAILABLE=1` 表示至少一个通道有新版。任一通道检查失败时，命令整体返回非零，但另一通道的结果仍会保留。
 
 ### 从源码安装
 
@@ -265,6 +284,21 @@ FIX:WebRTC ✗ UDP 3478 规则没置顶 · 点「一键修复」
 >
 > 升级后用 `shasum -a 256 ~/.local/bin/claude-switch.sh` 与仓库 `SHA256SUMS` 核对。
 
+## 检查更新或更新失败
+
+更新面板会保留具体失败阶段与原始原因，不再用一句「脚本执行失败」掩盖核心或 App 的实际错误。
+
+| 现象 | 含义 | 处理 |
+|---|---|---|
+| 「检查更新失败」 | 核心或 App 至少一个通道无法完成版本检查；另一通道的结果不会被抹掉 | 看面板里的具体原因，确认 GitHub、raw 文件与 Release 可达后点「重新检查」 |
+| 「核心更新失败」 | 下载、SHA256、语法检查或更新后的回归自检未通过；流程不会继续替换 App | 旧核心会保留；稍后重试，或下载最新 `*-full.dmg` 覆盖安装。若显示回滚提示，可查看 `~/.claude-switcher/update-rollback.txt` |
+| 「App 更新失败（核心已更新）」 | 核心已经成功，App 的下载、校验、换装或自检失败；App 回滚到旧包，核心不会跟着回退 | 网络与磁盘恢复后重试「立即更新」，或运行 `~/.local/bin/claude-switch.sh update-app` |
+| 提示后台 App 更新已熔断 | 连续两轮 App 换装失败，后台自动通道已停用 | 手动 `update-app` 仍可执行，成功后熔断解除；先检查磁盘余量与 Release 工件是否可达 |
+| 更新完成但界面还是旧的 | 当前进程仍加载换装前的 App | 从盾牌菜单退出后重新打开；更新不会强制结束正在运行的 App |
+| 启动时没有弹更新面板 | 没有新版、首轮检查尚未结束，或更新检查失败 | 从菜单打开「版本更新」点「重新检查」；只看 `update --check` 会漏掉 App 通道 |
+
+App 换装在磁盘余量低于 500 MB，或检查、修复、切换正在进行时会跳过；等待当前操作结束、释放磁盘后再试。更新成功只代表工件已换新，不代表环境审计已经放行，重新打开后仍会执行正常检查。
+
 ## 日常使用
 
 1. 双击桌面应用图标 → 等 16 项检查；硬性项全绿再选账号启动，红项用「一键修复」。
@@ -292,7 +326,9 @@ FIX:WebRTC ✗ UDP 3478 规则没置顶 · 点「一键修复」
 | 故障演练 / 离线复核 | `drill [--auto\|--manual]` / `verdict [报告]` / `evidence <file>` |
 | 只读体检 | `fingerprint` / `cli-info` / `diagnose-proxy --proxy URL` / `open-safe <url>` |
 | 检查开关 | `get-check-config` / `set-check-config <json>` |
-| 快照 / 诊断 / 更新 | `snapshot-export` · `snapshot-import` / `export-diagnostics <file>` / `update [--check\|--auto]` / `update-check` / `update-app [--check]` |
+| 快照 / 诊断 | `snapshot-export` · `snapshot-import` / `export-diagnostics <file>` |
+| 检查更新 | `update-check`（核心 + App 双通道，只读） |
+| 更新核心 / App | `update [--check\|--auto]` / `update-app [--check]` |
 
 快照导出优先使用加密 DMG；当系统磁盘映像服务不可用时，会自动改写为同样受密码保护的兼容归档，`snapshot-import` 两种格式都能识别。
 
