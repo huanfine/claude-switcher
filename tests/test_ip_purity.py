@@ -122,13 +122,23 @@ def _widget(asn_type="isp", company_type="isp", org="AS7922 Comcast Cable Commun
     return json.dumps(d, indent=2)
 
 
-def _scam(score=0, risk="low"):
-    """scamalytics 免费页:HTML 夹一份 JSON 块(只提取 score/risk,其余是表格)。"""
+def _scam(score=0, risk="low", asn_basis=False):
+    """scamalytics 免费页:HTML 夹一份 JSON 块(只提取 score/risk,其余是表格)。
+
+    asn_basis=True 复刻「没有本 IP 采样」的真实页面文案(2026-12-06 实测原样):
+    分数来自运营商地址池的整体先验,而不是这个地址自己的流量。同 /24 的
+    66.17.65.38 / .39 / .1 三个地址都是 17 分,页面都是这句话。
+    """
+    basis = ""
+    if asn_basis:
+        basis = ('<div class="panel_body">We have no visibility into the web traffic '
+                 'directly from <b>203.0.113.10</b>, and therefore apply a risk score '
+                 'of %d/100 based on the overall risk from AS7922.</div>' % score)
     return ('<html><head><title>IP Fraud Risk</title></head><body>'
             '<script>{"ip":"203.0.113.10","score":"%d","risk":"%s",'
             '"is_blacklisted_external": false}</script>'
-            '<table><tr><td>Server</td><td>Yes</td></tr></table></body></html>'
-            % (score, risk))
+            '<table><tr><td>Server</td><td>Yes</td></tr></table>%s</body></html>'
+            % (score, risk, basis))
 
 
 # ---- 四个典型出口 ----
@@ -1031,6 +1041,60 @@ esac''')
         self.assertNotIn("建议换住宅", detail)
         self.assertIn("点重新检查可重算", detail)
         self.assertNotIn("评分 ", detail)
+
+    def test_widget_alone_rate_limited_is_named_not_blamed(self):
+        """只有 widget 429、/json 正常时,也必须如实说「限流」,不能怪用户的出口。
+
+        2026-12-06 本机现场:ipinfo /json 正常答话、widget 回纯文本
+        "Too Many Requests",界面却是「未评级(类型证据缺失) · … · 建议换住宅或
+        原生 IP」。根因是 widget 响应在识别 429 之前已被 `tr -d '\\n \\t'` 压平成
+        "TooManyRequests",v11 写死的 'too many requests' 永远匹配不到 —— 只有
+        /json 的 429 会置 type_src_down(上面那条用例同时让 /json 429,正好把
+        这个分支盖住了)。这条专钉「widget 单点限流」这一条路径。
+        """
+        self.write_env("America/New_York")
+        self.stub_net(CARRIER_CLEAN, _ipapi("Ashburn", countryCode="US",
+                                            timezone="America/New_York"),
+                      IPINFO_CARRIER, widget="Too Many Requests")
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "warn", detail)
+        self.assertIn("未评级(ipinfo 限流)", detail)
+        self.assertIn("类型源限流", detail)
+        self.assertNotIn("类型证据缺失", detail)
+        self.assertNotIn("建议换住宅", detail)
+        self.assertIn("点重新检查可重算", detail)
+
+    def test_scam_score_carries_asn_basis_when_page_says_so(self):
+        """scamalytics 拿不到本 IP 流量时给的是运营商整体分,展示必须带口径。
+
+        2026-12-06 实测:66.17.65.38 与同 /24 的 .39 / .1 三个地址同为 17 分,
+        页面原话是 "We have no visibility into the web traffic directly from …,
+        therefore apply a risk score of 17/100 based on the overall risk from GTT"。
+        固定出口的用户什么都没改,却看到分数从 0 变 17 —— 不标「运营商整体」,
+        用户只会以为我们的程序坏了,而不是上游对 GTT 的整体评分漂移了。
+        """
+        self.write_env("America/New_York")
+        self.stub_net(CARRIER_CLEAN, _ipapi("Ashburn", countryCode="US",
+                                            timezone="America/New_York"),
+                      IPINFO_CARRIER, scam=_scam(17, "low", asn_basis=True))
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "ok", detail)
+        self.assertIn("欺诈分17(运营商整体·低风险)", detail)
+
+    def test_scam_score_without_asn_basis_stays_per_ip(self):
+        """页面没说「对本 IP 无可见流量」时,分数就是逐 IP 口径,不能乱加标注。
+
+        标注只在页面自己声明「没有本 IP 采样」时出现;有逐 IP 流量时把 ASN 口径
+        硬贴上去,同样是不诚实的。
+        """
+        self.write_env("America/New_York")
+        self.stub_net(CARRIER_CLEAN, _ipapi("Ashburn", countryCode="US",
+                                            timezone="America/New_York"),
+                      IPINFO_CARRIER, scam=_scam(17, "low"))
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "ok", detail)
+        self.assertIn("欺诈分17", detail)
+        self.assertNotIn("运营商整体", detail)
 
     def test_rate_limit_flag_only_when_it_changed_the_verdict(self):
         """ipinfo 的 /json 挂了但 widget 通:/json 的 429 与结论无关,不该挂「类型源限流」。

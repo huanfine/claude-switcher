@@ -176,7 +176,7 @@
 ## 更新编排契约（v1.8.17-dev 起）
 
 - 启动顺序是**核心准备 → 环境审计 → `update-check`**，不是启动即抢先下载。发现任一通道有新版，由 App 主动弹「版本更新」；用户点击「立即更新」后严格先 `update`、成功后再 `update-app`。核心失败不继续换 App；App 失败显示「App 更新失败（核心已更新）」，不能把部分完成当整体成功。App 换装不 kill 当前进程，退出重开才生效。
-- `update-check` 是双通道只读聚合：核心对齐仓库 `main` + 根 `SHA256SUMS`；App 对齐 GitHub `latest` Release 的 app-only 包 + `SHA256SUMS-release.txt`。固定输出 `CORE_UPDATE=current|available|error`、`APP_UPDATE=current|available|skipped|error`、`UPDATE_AVAILABLE=0|1`。两通道都执行，任一失败整体返回非零，同时保留另一通道结果；App 不靠退出码推断有无新版。
+- `update-check` 是双通道只读聚合：核心对齐仓库 `main` + 根 `SHA256SUMS`；App 对齐 GitHub `latest` Release 的 app-only 包 + `SHA256SUMS-release.txt`。固定输出 `CORE_UPDATE=current|available|error`、`CORE_REMOTE_DATE=YYYY-MM-DD`（核心远端文件日期，仅 available 时有值）、`APP_UPDATE=current|available|skipped|error`、`APP_LOCAL=<版本>` / `APP_REMOTE=<版本>`（App 本地与远端；current 时两者相同，skipped/error 时为空）、`UPDATE_AVAILABLE=0|1`。两通道都执行，任一失败整体返回非零，同时保留另一通道结果；App 不靠退出码推断有无新版，也不解析中文文案取版本。
 - 更新执行期间 `updating + isBusy` 必须同时为真：`canQuit` 为 false，检查、修复、切换均被 busy guard 挡住，更新面板禁止交互关闭。成功、核心失败、App 失败三条出口都必须恢复两个状态，避免永久锁死或提前放行并发写操作。
 - 更新错误要保留**阶段 + 原始原因**。界面只过滤泛化的「脚本执行失败」，不能吞掉核心或 App 脚本给出的可操作信息；退出码成功也不够，还要核对 `OK:更新完成/已是最新版本` 与 `OK:App 已更新/已是最新` 的完成标记。
 - `app_auto_update` 只约束 LaunchAgent 的后台安装；关闭后启动检查、主动提示与手动更新仍可用。`update-hold` 也只暂停后台通道。App 连续两轮换装失败写 `app-update-disabled` 熔断后台通道，手动成功解除；核心回滚写 `update-rollback.txt`。磁盘余量低于 500MB 或 busy guard 命中时，后台本轮跳过。

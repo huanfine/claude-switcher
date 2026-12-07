@@ -4,6 +4,41 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.19-dev（2026-12-06）
+
+### 变更
+
+- **在线更新面板改成双通道结构化视图**
+  触发条件：用户反馈更新面板像在看日志 —— 原始 `update-check` 输出里混着
+  `CORE_UPDATE=available` 这类机器字段，看不出本地与远端差多少，更新完也没有下一步。
+  影响组件：`app/main.swift`（UpdateSheet / VM 更新状态）、`core/claude-switch.sh`
+  的 `update-check` 输出、`AGENTS.md` 字段契约。
+  行为：面板分「核心脚本」「界面 App」两行，各自显示状态徽章与版本/远端日期；
+  成功后主按钮从「立即更新」换成「重新启动 App」，点击后先拉起新实例再退出旧进程；
+  原始输出收进「技术细节」折叠区。`update-check` 新增只读字段
+  `CORE_REMOTE_DATE` / `APP_LOCAL` / `APP_REMOTE`，旧界面忽略新字段不受影响。
+  回归护栏：`tests/test_app_update.py` 覆盖核心远端日期与 App 本地/远端版本；
+  `tests/MenuBarModelTests.swift` 的启动检查场景断言结构化字段落进 VM。
+
+### 修复
+
+- **IP 纯净度：运营商整体先验分不再冒充本机评分，限流不再劝人换节点**
+  触发条件：2026-12-06 用户反馈「什么都没改，固定出口 66.17.65.38 的欺诈分从 0 变 17，
+  看着像程序坏了」。实测 Scamalytics 页面原话是「We have no visibility into the web
+  traffic directly from 66.17.65.38, and therefore apply a risk score of 17/100 based on
+  the overall risk from GTT's IP addresses」；同 /24 的 `.39` / `.1` 同为 17 分 —— 这是
+  运营商地址池的整体先验，不是本 IP 的实测。
+  影响组件：`ip_purity` 展示文案、`purity-cache.v12 → v13`。
+  根因两条：① 欺诈分只输出数字、没有口径，固定出口的分数随上游漂移时只能被读成
+  「我的 IP 变脏了」；② widget 的 429 是纯文本 `Too Many Requests`，在识别之前已被
+  `tr -d '\n \t'` 压平成 `TooManyRequests`，v11 写死的 `grep -qi 'too many requests'`
+  永远不命中 —— 于是「我们被限流」被写成「类型证据缺失 · 建议换住宅或原生 IP」。
+  旧用例同时让 /json 429，正好盖住了 widget 单点限流这条路径。
+  修复：页面声明「对本 IP 无可见流量」时展示 `·欺诈分17(运营商整体·低风险)`（逐 IP
+  有采样时不加标注）；429 识别改成空白可选正则，兼容压缩前后两种形态。分数与判定不变。
+  回归护栏：`tests/test_ip_purity.py` 新增 3 例（widget 单点 429 如实说限流 / ASN 口径
+  标注 / 无该声明时不乱标），全套 60 例通过。
+
 ## v1.8.17-dev（2026-11-29）
 
 ### 变更

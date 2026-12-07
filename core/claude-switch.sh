@@ -3463,9 +3463,15 @@ ip_purity() {
     #   不再一律判机房。这是照 xykt/IPQuality 与 sinspired/checkip(isp.go:134)的
     #   做法补的:hosting 只是笼统兜底信号,不该抢在类型库之前命中。类型集变了、
     #   标签与建议文案也变了,必须换名。
+    # v13:两处文案修复(2026-12-06,起因:用户什么都没改,固定出口的欺诈分却从 0
+    #   变 17,叠加一条「类型证据缺失 · 建议换住宅」——看起来就是程序坏了)。
+    #   ① scamalytics 对「无本 IP 采样」的地址回的是运营商整体先验分,展示必须带
+    #      口径(·欺诈分17(运营商整体·低风险)),否则用户只能把它读成自己 IP 变脏;
+    #   ② widget 单独 429 时,识别被压平操作废掉,「我们被限流」被写成「类型证据
+    #      缺失 + 建议换住宅」。两处都在成品文案里,旧缓存已经不成立,必须换名。
     # 注意缓存里存的是**成品文案**(第 6 列),所以任何措辞变更都得换文件名,
     # 否则用户 24 小时内看到的还是旧话 —— 这一条以后会一直踩,别再想省这个版本号。
-    if [ "$force" != "1" ] && [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v12" ]; then
+    if [ "$force" != "1" ] && [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ]; then
         while IFS='|' read -r cip cep cver cscore ctype cdet ccc || [ -n "$cip" ]; do
             [ "$cip" = "$ip" ] || continue
             case "${cep:-}" in ''|*[!0-9]*) continue ;; esac
@@ -3473,7 +3479,7 @@ ip_purity() {
             [ $((now - cep)) -lt "$PURITY_CACHE_TTL" ] || break
             printf '%s|%s|%s|%s|%s' "$cscore" "$cver" "$ctype" "$cdet" "${ccc:-}"
             return 0
-        done < "$BASE/purity-cache.v12"
+        done < "$BASE/purity-cache.v13"
     fi
 
     local q1 q2 q3 q4 q5 q6 b1 b2 b3 b4 b5 b6 rdns=""
@@ -3515,6 +3521,15 @@ ip_purity() {
     if ! printf '%s' "$b1" | grep -q '"ip"'; then
         b1=$(curl -sL --max-time 6 -H "User-Agent: $PURITY_UA" "https://api.ipquery.io/$ip" 2>/dev/null)
     fi
+    # scamalytics 的分数有两种口径,必须在压平之前认出来(压平会删空格,原句
+    # "no visibility into the web traffic directly from …" 就再也匹配不到了):
+    # 页面拿不到这个 IP 的独立流量时,回的是**运营商地址池的整体先验分**。
+    # 2026-12-06 实测 66.17.65.38 与同 /24 的 .39 / .1 三个地址同为 17 分、
+    # 同一句话 —— 不标口径就把它挂在用户 IP 后面,一个固定出口的用户会以为
+    # 「什么都没改,IP 却突然变脏了」,而实际出口一个字没变。
+    local sca_basis=""
+    printf '%s' "$b6" | tr '\n' ' ' \
+        | grep -qi 'no visibility into the web traffic directly from' && sca_basis=asn
     # widget 是多行缩进 JSON,scamalytics 是 HTML 夹 JSON;_ipfield 按「一行里的
     # "key":value」找,多行会漏。压平成单行再喂给它,省得为两个字段引入 jq/python。
     b5=$(printf '%s' "$b5" | tr -d '\n \t')
@@ -3569,7 +3584,13 @@ ip_purity() {
     # Too Many Requests。认出来是为了让文案说实话 —— 见 score_label 与 next。
     local type_src_down=""
     printf '%s' "$b3" | grep -q '"status"[[:space:]]*:[[:space:]]*429' && type_src_down=1
-    printf '%s' "$b5" | grep -qi 'too many requests' && type_src_down=1
+    # widget 的限流是纯文本 "Too Many Requests",但它在上面已被压平成
+    # "TooManyRequests"(空格删掉),v11 写死的 'too many requests' 永远匹配不到 ——
+    # 于是「我们被限流」被写成「这个 IP 的类型判不出来」,还劝用户换节点。
+    # 2026-12-06 实测正是这种形态:/json 正常、widget 429,界面显示
+    # 「未评级(类型证据缺失) · … · 建议换住宅或原生 IP」。
+    # 用「空白可选」的正则,同时兼容压缩前后两种形态,不再依赖两段代码的先后顺序。
+    printf '%s' "$b5" | grep -qiE 'too[[:space:]]*many[[:space:]]*requests' && type_src_down=1
     tnow=$(date +%s)
     if [ -n "${BASE:-}" ] && [ -f "$BASE/type-cache" ]; then
         while IFS=$(printf '\t') read -r tcip tasn tcomp tts; do
@@ -3867,13 +3888,30 @@ ip_purity() {
     [ -n "$wi_anon" ] && [ -z "$wi_relay" ] && flags="$flags ·匿名特征"
     # scamalytics 欺诈分是展示口径:它和 risk/滥用相关但口径独立(0-100 欺诈分,
     # <20 即低风险),并排给出让用户能和业界工具直接对照。不参与扣分 —— 双计。
+    # 口径必须跟着分数一起给:页面自己声明「对本 IP 没有可见流量」时,这个分是
+    # 运营商地址池的整体先验(实测同 /24 三个地址同为 17 分),不是这个地址的实测。
+    # 只甩一个数字,用户会拿它和上次的 0 对比,得出「我没改东西,IP 却变脏了」——
+    # 那是对我们程序最合理也最伤人的误读。
     case "$sca_score" in
         ''|*[!0-9]*) ;;
-        *) flags="$flags ·欺诈分${sca_score}"
+        *)
+           local sca_risk_cn=""
            case "$sca_risk" in
-               low)   ;;
-               *)     flags="$flags(${sca_risk:-})" ;;
-           esac ;;
+               low)    sca_risk_cn="低风险" ;;
+               medium) sca_risk_cn="中风险" ;;
+               high)   sca_risk_cn="高风险" ;;
+               '')     ;;
+               *)      sca_risk_cn="$sca_risk" ;;
+           esac
+           if [ "$sca_basis" = "asn" ]; then
+               flags="$flags ·欺诈分${sca_score}(运营商整体${sca_risk_cn:+·${sca_risk_cn}})"
+           else
+               flags="$flags ·欺诈分${sca_score}"
+               case "$sca_risk" in
+                   low)   ;;
+                   *)     flags="$flags(${sca_risk:-})" ;;
+               esac
+           fi ;;
     esac
 
     # 限流不能只在分数那一栏暗示:用户看到的是「未评级」,很容易理解成「这个 IP 被判坏了」。
@@ -4069,12 +4107,12 @@ ip_purity() {
         done
         # 即使极端情况下没抢到锁也要落盘:少一行缓存只是多查一次,静默丢掉
         # 本次结果会让「证据不全就提前重查」「24h 复用」整套口径全部失效。
-        tmp="$BASE/purity-cache.v12.$$"
-        { grep -vF "$ip|" "$BASE/purity-cache.v12" 2>/dev/null
+        tmp="$BASE/purity-cache.v13.$$"
+        { grep -vF "$ip|" "$BASE/purity-cache.v13" 2>/dev/null
           printf '%s|%s|%s|%s|%s|%s|%s\n' \
               "$ip" "$cache_epoch" "$verdict" "$score" "$type" "$detail" "$cc"
         } | tail -20 > "$tmp" 2>/dev/null \
-            && mv "$tmp" "$BASE/purity-cache.v12" 2>/dev/null \
+            && mv "$tmp" "$BASE/purity-cache.v13" 2>/dev/null \
             || rm -f "$tmp" 2>/dev/null
         if [ "$got" = 1 ]; then
             rm -f "$lock/owner" 2>/dev/null
@@ -7036,6 +7074,7 @@ app_self_update() {
 
 update_check() {
     local core_out app_out core_state app_state available=0 rc=0
+    local core_date="" app_local="" app_remote="" pair=""
     if core_out=$(self_update --check 2>&1); then
         case "$core_out" in
             *"INFO:发现新版本"*) core_state=available; available=1 ;;
@@ -7058,8 +7097,32 @@ update_check() {
         app_state=error; rc=1
     fi
     [ -z "$app_out" ] || printf '%s\n' "$app_out"
-    printf 'CORE_UPDATE=%s\nAPP_UPDATE=%s\nUPDATE_AVAILABLE=%s\n' \
-        "$core_state" "$app_state" "$available"
+    # 结构化字段供界面直接排版:只回答「本地/远端各是什么」,不改变任何判定。
+    # 核心没有语义版本号(发布产物=main 原样拷贝,靠内容比对),所以给远端文件日期;
+    # App 有语义版本,给本地 → 远端。旧版界面只读原有三个字段,忽略新增项即可。
+    case "$core_state" in
+        available)
+            core_date=$(printf '%s\n' "$core_out" | sed -n 's/^INFO:发现新版本 //p' | head -1)
+            ;;
+    esac
+    case "$app_state" in
+        available)
+            pair=$(printf '%s\n' "$app_out" | sed -n 's/^INFO:App 有更新 //p' | head -1)
+            case "$pair" in
+                *" → "*)
+                    app_local=${pair%% → *}
+                    app_remote=${pair##* → }
+                    ;;
+            esac
+            ;;
+        current)
+            # 已是最新时本地版本仍然值得显示:「已是最新(1.8.18)」比空着可信。
+            app_local=$(printf '%s\n' "$app_out" | sed -n 's/^OK:App 已是最新(\(.*\))$/\1/p' | head -1)
+            app_remote="$app_local"
+            ;;
+    esac
+    printf 'CORE_UPDATE=%s\nCORE_REMOTE_DATE=%s\nAPP_UPDATE=%s\nAPP_LOCAL=%s\nAPP_REMOTE=%s\nUPDATE_AVAILABLE=%s\n' \
+        "$core_state" "$core_date" "$app_state" "$app_local" "$app_remote" "$available"
     return "$rc"
 }
 

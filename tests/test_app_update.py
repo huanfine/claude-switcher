@@ -391,8 +391,25 @@ curl() {{
         self.assertIn("CORE_UPDATE=error", run.stdout)
         self.assertIn("APP_UPDATE=available", run.stdout,
                       "核心检查失败不得掩盖 App 检查结果")
+        self.assertIn("APP_LOCAL=1.0.0", run.stdout,
+                      "面板要显示本地版本，不能只给一句「有更新」")
+        self.assertIn("APP_REMOTE=2.0.0", run.stdout)
         self.assertIn("UPDATE_AVAILABLE=1", run.stdout)
         self.assertIn("rc=1", run.stdout, "任一检查失败都必须返回非零")
+
+    def test_update_check_reports_core_remote_date(self):
+        """核心没有语义版本号，远端日期就是界面能显示的唯一时间证据。"""
+        harness = "\n".join([
+            'self_update() { echo "INFO:发现新版本 2026-12-06"; }',
+            'app_self_update() { echo "OK:App 已是最新(2.0.0)"; }',
+            extract("update_check"),
+            'update_check; echo "rc=$?"',
+        ])
+        run = subprocess.run(["/bin/bash", "-c", harness], text=True,
+                             capture_output=True, timeout=10)
+        self.assertIn("CORE_UPDATE=available", run.stdout)
+        self.assertIn("CORE_REMOTE_DATE=2026-12-06", run.stdout)
+        self.assertIn("UPDATE_AVAILABLE=1", run.stdout)
 
     def test_update_check_reports_current_channels(self):
         harness = "\n".join([
@@ -405,6 +422,8 @@ curl() {{
                              capture_output=True, timeout=10)
         self.assertIn("CORE_UPDATE=current", run.stdout)
         self.assertIn("APP_UPDATE=current", run.stdout)
+        self.assertIn("APP_LOCAL=2.0.0", run.stdout)
+        self.assertIn("APP_REMOTE=2.0.0", run.stdout)
         self.assertIn("UPDATE_AVAILABLE=0", run.stdout)
         self.assertIn("rc=0", run.stdout)
 

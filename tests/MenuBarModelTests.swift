@@ -343,7 +343,10 @@ struct MenuBarModelTests {
                 INFO:发现新版本 2026-11-29
                 INFO:App 有更新 1.8.14 → 1.8.15
                 CORE_UPDATE=available
+                CORE_REMOTE_DATE=2026-11-29
                 APP_UPDATE=available
+                APP_LOCAL=1.8.14
+                APP_REMOTE=1.8.15
                 UPDATE_AVAILABLE=1
                 """)
                 let vm = f.vm()
@@ -352,6 +355,9 @@ struct MenuBarModelTests {
                 try f.idle(vm)
                 try spin { vm.showUpdateSheet }
                 try expect(vm.updateAvailable, "发现新版时必须允许直接更新")
+                try expect(vm.updateCoreRemoteDate == "2026-11-29", "核心远端日期要落进结构化状态")
+                try expect(vm.updateAppLocal == "1.8.14" && vm.updateAppRemote == "1.8.15",
+                           "面板要能显示 1.8.14 → 1.8.15，实际 \(vm.updateAppLocal) → \(vm.updateAppRemote)")
                 try expect(f.calls.filter { $0 == "update-check" }.count == 1, "启动只能检查一次更新")
             case "manual_update_runs_core_then_app":
                 try f.write("update-check-output", "INFO:App 有更新 1.8.14 → 1.8.15\nUPDATE_AVAILABLE=1\n")
@@ -364,8 +370,9 @@ struct MenuBarModelTests {
                 let actions = f.calls.filter { $0 == "update" || $0 == "update-app" || $0 == "update-check" }
                 try expect(actions == ["update-check", "update", "update-app"],
                            "点击更新必须依次更新核心和 App，实际 \(actions)")
-                try expect(!vm.updateAvailable && vm.updateText.contains("下次启动"),
+                try expect(!vm.updateAvailable && vm.updateText.contains("重启后生效"),
                            "成功后要清除新版状态并说明生效时机，实际 \(vm.updateText)")
+                try expect(vm.updateNeedsRestart, "成功后主按钮应切到「重新启动 App」")
             case "manual_update_core_failure_stops_app":
                 try f.write("update-output", "FAIL:下载或解压失败(网络问题,稍后再试)")
                 try f.write("update-exit", "1")

@@ -467,6 +467,18 @@ final class VM: ObservableObject {
     @Published var showUpdateSheet = false
     @Published private(set) var updateAvailable = false
     @Published private(set) var updating = false
+    /// 更新面板的结构化状态（核心 / 界面两条通道）。`updateText` 继续承载
+    /// 「现在发生了什么」，这里只放可排版的事实：版本、远端日期、通道状态。
+    /// 旧核心不回这些字段 → 留空，面板显示「待检查」，绝不编造版本号。
+    @Published private(set) var updateCoreState = ""
+    @Published private(set) var updateCoreRemoteDate = ""
+    @Published private(set) var updateAppState = ""
+    @Published private(set) var updateAppLocal = ""
+    @Published private(set) var updateAppRemote = ""
+    /// 更新已成功、只差重启生效。主按钮据此从「立即更新」换成「重新启动 App」。
+    @Published private(set) var updateNeedsRestart = false
+    /// update-check / update / update-app 的原始输出，只放进「技术细节」。
+    @Published private(set) var updateLog = ""
     /// 上次自动更新被回滚的痕迹(核心写 ~/.claude-switcher/update-rollback.txt,
     /// 更新成功即删除)。没有它,回滚只有 exit=1 一条日志,用户永远不知道
     /// 自己的机器为什么一直停在旧核心上——2026-11-27 他机实测:环境 fail
@@ -2389,6 +2401,7 @@ final class VM: ObservableObject {
         guard !checkingUpdate, !updating else { return }
         checkingUpdate = true
         updateAvailable = false
+        updateNeedsRestart = false
         updateText = "正在检查更新…"
         run(["update-check"], timeout: updateTimeout) { result in
             var fields: [String: String] = [:]
@@ -2396,10 +2409,26 @@ final class VM: ObservableObject {
                 let parts = line.split(separator: "=", maxSplits: 1)
                 if parts.count == 2 { fields[String(parts[0])] = String(parts[1]) }
             }
+            self.updateCoreState = fields["CORE_UPDATE"] ?? ""
+            self.updateCoreRemoteDate = fields["CORE_REMOTE_DATE"] ?? ""
+            self.updateAppState = fields["APP_UPDATE"] ?? ""
+            self.updateAppLocal = fields["APP_LOCAL"] ?? ""
+            self.updateAppRemote = fields["APP_REMOTE"] ?? ""
+            self.updateLog = result.output
             self.updateAvailable = fields["UPDATE_AVAILABLE"] == "1"
-                || fields["CORE_UPDATE"] == "available" || fields["APP_UPDATE"] == "available"
+                || self.updateCoreState == "available" || self.updateAppState == "available"
+            let structured = !self.updateCoreState.isEmpty || !self.updateAppState.isEmpty
             if result.succeeded {
-                self.updateText = result.output.isEmpty ? "检查完成，没有可用的更新" : result.output
+                if !structured {
+                    // 旧核心不认 update-check：不谎报「已是最新」，把原因留在技术细节里。
+                    self.updateText = "检查完成，但核心未提供版本字段；请先更新核心脚本"
+                } else if self.updateAvailable {
+                    self.updateText = "发现可用更新"
+                } else {
+                    self.updateText = "已是最新版本"
+                }
+            } else if self.updateAvailable {
+                self.updateText = "发现可用更新；另有通道检查失败，详见技术细节"
             } else {
                 self.updateText = self.updateFailureText("检查更新失败", result: result)
             }
@@ -2418,27 +2447,52 @@ final class VM: ObservableObject {
         updating = true
         isBusy = true
         showUpdateSheet = true
-        updateText = "正在更新核心脚本…\n会先校验 SHA256，再执行环境回归自检；失败会自动回滚。"
+        updateNeedsRestart = false
+        updateLog = ""
+        updateText = "正在更新核心脚本…会先校验 SHA256 并做环境回归自检，失败自动回滚。"
         run(["update"], timeout: updateTimeout) { result in
+            self.updateLog = result.output
             guard result.succeeded, result.output.contains("OK:更新完成") || result.output.contains("OK:已是最新版本") else {
                 self.updating = false
                 self.isBusy = false
                 self.updateText = self.updateFailureText("核心更新失败", result: result)
                 return
             }
-            self.updateText = "核心已更新，正在下载并校验新版 App…"
+            self.updateText = "核心已更新，正在换装界面 App…"
             self.run(["update-app"], timeout: self.updateTimeout) { appResult in
                 self.updating = false
                 self.isBusy = false
+                self.updateLog += "\n" + appResult.output
                 guard appResult.succeeded,
                       appResult.output.contains("OK:App 已更新") || appResult.output.contains("OK:App 已是最新") else {
                     self.updateText = self.updateFailureText("App 更新失败（核心已更新）", result: appResult)
                     return
                 }
                 self.updateAvailable = false
-                self.updateText = "更新完成\n\(result.output)\n\(appResult.output)\n\n正在运行的仍是旧界面，退出并重新打开后生效。"
+                self.updateNeedsRestart = true
+                self.updateCoreState = "current"
+                self.updateAppState = "current"
+                if !self.updateAppRemote.isEmpty { self.updateAppLocal = self.updateAppRemote }
+                self.updateText = "更新完成，重启后生效"
             }
         }
+    }
+
+    /// 更新换装完成后重开自己。新 App 已经落到磁盘上，当前进程仍是旧界面；
+    /// 原来只留一句「退出并重新打开」，用户得自己找菜单栏退出。这里先让
+    /// /bin/sh 延迟 1 秒拉起新实例，再终止当前进程 —— 先拉后杀，不留空窗。
+    func relaunchApp() {
+        let path = Bundle.main.bundleURL.path
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 1; /usr/bin/open -n \"\(path)\""]
+        do {
+            try p.run()
+        } catch {
+            updateText = "自动重启失败，请手动退出并重新打开 App"
+            return
+        }
+        NSApp.terminate(nil)
     }
 
     private func updateFailureText(_ stage: String, result: CoreResult) -> String {
@@ -5396,6 +5450,58 @@ struct UpdateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var vm: VM
 
+    private var headline: String {
+        if vm.updating { return "正在安全更新，请勿关闭 App" }
+        if vm.updateNeedsRestart { return "新版本已安装，重启后生效" }
+        if vm.updateAvailable { return "发现可用更新" }
+        if vm.updateCoreState.isEmpty && vm.updateAppState.isEmpty { return "检查核心脚本与界面 App 的版本" }
+        return "已是最新版本"
+    }
+
+    private var coreDetail: String {
+        switch vm.updateCoreState {
+        case "available":
+            return vm.updateCoreRemoteDate.isEmpty ? "远端有新内容" : "远端 \(vm.updateCoreRemoteDate)"
+        case "current":
+            return "与本机一致"
+        case "error":
+            return "无法获取远端版本"
+        default:
+            return "尚未检查"
+        }
+    }
+
+    private var appDetail: String {
+        switch vm.updateAppState {
+        case "available":
+            if !vm.updateAppLocal.isEmpty && !vm.updateAppRemote.isEmpty {
+                return "\(vm.updateAppLocal) → \(vm.updateAppRemote)"
+            }
+            return "发现新版本"
+        case "current":
+            return vm.updateAppLocal.isEmpty ? "已是最新" : "已是最新（\(vm.updateAppLocal)）"
+        case "skipped":
+            return "未找到已安装 App 或自动更新已关闭"
+        case "error":
+            return "无法获取 Release 版本"
+        default:
+            return "尚未检查"
+        }
+    }
+
+    private var statusColor: Color {
+        if vm.updateNeedsRestart { return ClaudeTheme.ok }
+        if vm.updating || vm.updateAvailable { return ClaudeTheme.brand }
+        return ClaudeTheme.muted
+    }
+
+    private var statusIcon: String {
+        if vm.updateNeedsRestart { return "checkmark.circle.fill" }
+        if vm.updating { return "arrow.triangle.2.circlepath" }
+        if vm.updateAvailable { return "arrow.down.circle" }
+        return "info.circle"
+    }
+
     var body: some View {
         ZStack {
             ClaudeBackground()
@@ -5403,8 +5509,7 @@ struct UpdateSheet: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("版本更新").font(Type.titleFont).foregroundColor(ClaudeTheme.ink)
-                        Text(vm.updating ? "正在安全更新，请勿关闭 App" : "下载、校验并自动安装，无需终端命令")
-                            .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                        Text(headline).font(Type.microFont).foregroundColor(ClaudeTheme.muted)
                     }
                     Spacer()
                     Button { dismiss() } label: {
@@ -5415,27 +5520,52 @@ struct UpdateSheet: View {
                     .disabled(vm.updating)
                 }
 
-                ScrollView {
-                    Text(vm.updateText.isEmpty ? "尚未检查" : vm.updateText)
-                        .font(Type.microMono)
-                        .foregroundColor(ClaudeTheme.ink)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(spacing: 8) {
+                    UpdateChannelRow(icon: "terminal", title: "核心脚本", state: vm.updateCoreState, detail: coreDetail)
+                    UpdateChannelRow(icon: "macwindow", title: "界面 App", state: vm.updateAppState, detail: appDetail)
                 }
-                .padding(14)
-                .frame(height: 150)
-                .background(RoundedRectangle(cornerRadius: Geo.cardRadius, style: .continuous).fill(ClaudeTheme.iconWell))
+
+                if !vm.updateText.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: statusIcon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(statusColor)
+                            .padding(.top, 1)
+                        ScrollView {
+                            Text(vm.updateText)
+                                .font(Type.microFont)
+                                .foregroundColor(ClaudeTheme.ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 54)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Geo.cardRadius, style: .continuous).fill(ClaudeTheme.iconWell))
+                }
 
                 HStack(spacing: 10) {
-                    Button { vm.performUpdate() } label: {
-                        Label(vm.updating ? "正在更新…" : "立即更新", systemImage: vm.updating ? "arrow.triangle.2.circlepath" : "square.and.arrow.down.fill")
-                            .font(Type.bodyStrongFont)
-                            .padding(.horizontal, 16).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
-                            .foregroundColor(ClaudeTheme.bg)
+                    if vm.updateNeedsRestart {
+                        Button { vm.relaunchApp() } label: {
+                            Label("重新启动 App", systemImage: "arrow.clockwise")
+                                .font(Type.bodyStrongFont)
+                                .padding(.horizontal, 16).padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
+                                .foregroundColor(ClaudeTheme.bg)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button { vm.performUpdate() } label: {
+                            Label(vm.updating ? "正在更新…" : "立即更新", systemImage: vm.updating ? "arrow.triangle.2.circlepath" : "square.and.arrow.down.fill")
+                                .font(Type.bodyStrongFont)
+                                .padding(.horizontal, 16).padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))
+                                .foregroundColor(ClaudeTheme.bg)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!vm.updateAvailable || vm.updating || vm.isBusy)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!vm.updateAvailable || vm.updating || vm.isBusy)
                     Button { vm.checkUpdate() } label: {
                         Label("重新检查", systemImage: "arrow.clockwise")
                             .font(Type.bodyStrongFont)
@@ -5445,16 +5575,71 @@ struct UpdateSheet: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.updating || vm.isBusy)
+                    if vm.updating { ProgressView().controlSize(.small) }
                     Spacer()
                 }
 
-                Text("更新前会校验 SHA256；核心回归自检不过或 App 换装自检失败会自动回滚。App 更新完成后，退出并重新打开即可生效。")
+                DisclosureGroup("技术细节") {
+                    ScrollView {
+                        Text(vm.updateLog.isEmpty ? "暂无输出" : vm.updateLog)
+                            .font(Type.microMono)
+                            .foregroundColor(ClaudeTheme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 84)
+                    .padding(.top, 6)
+                }
+                .font(Type.microFont)
+                .foregroundColor(ClaudeTheme.muted)
+
+                Text("更新前会校验 SHA256；核心回归自检不过或 App 换装自检失败会自动回滚。")
                     .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
             }
             .padding(20)
         }
-        .frame(width: 560, height: 360)
+        .frame(width: 560, height: 490)
         .interactiveDismissDisabled(vm.updating)
+    }
+}
+
+private struct UpdateChannelRow: View {
+    let icon: String
+    let title: String
+    let state: String
+    let detail: String
+
+    private var badge: (String, Color) {
+        switch state {
+        case "available": return ("可更新", ClaudeTheme.brand)
+        case "current": return ("已是最新", ClaudeTheme.ok)
+        case "skipped": return ("已跳过", ClaudeTheme.muted)
+        case "error": return ("检查失败", ClaudeTheme.bad)
+        default: return ("待检查", ClaudeTheme.faint)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(ClaudeTheme.muted)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Type.bodyStrongFont).foregroundColor(ClaudeTheme.ink)
+                Text(detail).font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+            }
+            Spacer()
+            Text(badge.0)
+                .font(Type.microFont)
+                .foregroundColor(badge.1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(badge.1.opacity(0.12)))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: Geo.cardRadius, style: .continuous).fill(ClaudeTheme.iconWell))
     }
 }
 
