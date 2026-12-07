@@ -4,13 +4,12 @@
 
 **Fail-Closed 账号环境管理器 —— 把真实 IP 泄漏拦截在启动之前**
 
-[English](README.en.md) · [GitHub](https://github.com/huanfine/claude-switcher)
+[English](README.en.md) · [GitHub](https://github.com/huanfine/claude-switcher) · [排障手册](docs/troubleshooting.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
-[![UI](https://img.shields.io/badge/UI-SwiftUI-orange.svg)]()
 
 <img src="assets/icon-256.png" width="128" alt="Claude 环境检查器">
 
@@ -22,106 +21,182 @@
 
 启动 Claude 之前跑完 **16 项环境审计**，硬性项不过就不拉起应用；放行之后由运行期巡检守着出口，一变就停 Claude。账号切换用整目录快照（A–H 八个独立档案），而不是反复登录登出。
 
-桌面窗口标题为「Claude 环境检查器」，命令行入口 `~/.local/bin/claude-switch.sh`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
-
-## 用途声明
-
-本项目用于在合规地区管理多个 Claude 账号的本地环境与登录态，面向因出差、旅居等原因身处支持地区的用户。请遵守 Anthropic 服务条款；禁止用于账号转售、共享、代注册或规避地区限制。本地环境检查只影响本机配置，不改变服务端记录，也不构成账号不被限制的保证。
-
-## 界面
+桌面窗口标题「Claude 环境检查器」，命令行入口 `~/.local/bin/claude-switch.sh`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
 
 ![Screenshot](docs/screenshot.png)
 
 浅色 / 深色两态另见 [docs/images/](docs/images/)。
 
-## 16 项检查
+### 它拦什么，不拦什么
 
-| # | 检查项 | 防什么 |
-|---|---|---|
-| 01 | 代理内核 | 代理没在跑就启动 |
-| 02 | TUN 网卡 | 系统代理开着但流量没被接管 |
-| 03 | 出口 IP | 出口国家 / 地区异常 |
-| 04 | IP 一致性 | 出口 IP 漂移（对固定基线比对 + 按出口类型分级，同一实例一周内不应换出口） |
-| 05 | 时区 | 系统时区与 IP 归属地冲突、巡检守着旧目标 |
-| 06 | 地区 Locale | 系统区域设置不符 |
-| 07 | IPv6 | 双栈旁路直连 |
-| 08 | DNS 隧道 | Fake-IP 校验 + 上游解析器地域 |
-| 09 | WebRTC | 纯标准库 STUN 多节点交叉探测 |
-| 10 | 保镖守护进程 | Kill-Switch 是否在线 |
-| 11 | 置顶路由规则 | Claude 生态域名是否被强制走代理 |
-| 12 | 客户端语言 | 语言与目标地区不符 |
-| 13 | ASN 属性 | 网络类型不符（ISP 分类不等于住宅认证） |
-| 14 | IP 纯净度 | 六源交叉 + PTR 的可解释 0–100 评分 |
-| 15 | 生态可达性 | claude.ai / api.anthropic.com 连通性 |
-| 16 | DNS 泄露 | DNS 上游架构审计（fallback 并发 / 明文上游 / 国内递归）+ 内核加密解析可达性 |
+| | 说明 |
+|---|---|
+| **拦** | 代理没起、TUN 没接管、出口国家不对、出口漂移、时区/语言与 IP 冲突、IPv6 旁路、DNS 与 WebRTC 泄漏、保镖离线、置顶规则没加载、生态不可达 |
+| **放行后继续拦** | 每 10s 比对出口、每 60s 跑整轮审计；异常连续两次才停 Claude |
+| **不拦** | 你的线路质量、账号历史行为、Anthropic 服务端判定。检查只改本机配置，不改变服务端记录 |
+| **不保证** | 「16 项全绿」只证明流量此刻走了代理，**证明不了代理挂掉时不会直连** —— 后者只有 `drill` 演练能验，结论记在报告的 `fail_closed` 字段 |
 
-结论只有五种：`ok` 通过 / `fail` 实测不达标 / `config` 环境层没配好无从判定 / `warn` 提示 / `skip` 用户主动关闭。**`fail` 与 `config` 都拦启动，`skip` 永远不算通过**。
+### 16 项检查
 
-界面上这是一份清单、不分组，默认全部拦启动。设置页「降级防护（不推荐）」里可关闭 8 项（04/08/09/12/13/14/15/16），另外 8 项不可关闭；关掉后主界面常驻橙色「防护已降级」，`check` 输出也带 `|防护降级:…`。
+带 `*` 的 8 项可在设置里关闭（见[降级防护](#降级防护不推荐)），其余 8 项不可关闭。
 
-**IP 一致性的判据是「现在用的出口是否等于这条实例的固定出口」**，不是「窗口里出现过几个出口」。所以跳到别处被熔断、之后又切回原来那条固定 IP，是正常使用，不会留下任何告警。第一次运行会把当前出口记为基线；确属永久更换出口时运行 `claude-switch.sh ip-baseline accept` 改基线（`ip-baseline show` 看当前基线与已固定天数）。
+| # | 检查项 | 判据 | 失败时怎么办 |
+|---|---|---|---|
+| 01 | 代理内核 | 代理进程在线，配置可解析 | 打开代理客户端 |
+| 02 | TUN 网卡 | TUN 网卡存在，默认路由被接管 | 客户端里开启 TUN / 服务模式 |
+| 03 | 出口 IP | 出口国家等于目标国家 | 换节点，或换地区后跑 `set-region` |
+| 04 | IP 一致性 `*` | 当前出口 = 这条实例的基线出口 | 确属永久更换则 `ip-baseline accept` |
+| 05 | 时区 | 系统时区 = 目标时区，且 root 巡检目标一致 | `fix`（系统时区与巡检目标一次对齐） |
+| 06 | 地区 Locale | 系统语言 / 区域 = 目标地区 | `fix` |
+| 07 | IPv6 | 所有在用网络服务的 v6 已关闭 | `fix`（逐个服务关闭，不只 Wi-Fi） |
+| 08 | DNS 隧道 `*` | 客户端 Fake-IP 网段命中 + 上游解析器在目标地域 | 检查客户端 fake-ip / DNS 配置 |
+| 09 | WebRTC `*` | 标准库 STUN 多节点交叉，探测不到真实地址 | `fix` 切 `reject` 策略，或换支持 UDP 的节点 |
+| 10 | 保镖守护进程 | root LaunchDaemon 在线 | `fix`；仍红则重跑安装器 |
+| 11 | 置顶路由规则 | 运行内核 `/rules` 里首条是本项目规则 | `fix`（必要时重启一次客户端） |
+| 12 | 客户端语言 `*` | 客户端界面语言与目标地区一致 | 改客户端语言 |
+| 13 | ASN 属性 `*` | 网络类型为住宅或可接受类型 | 换线路 |
+| 14 | IP 纯净度 `*` | 六源 + PTR 的可解释评分与判定 | 软信号，不拦启动；判「机房」才建议换 |
+| 15 | 生态可达性 `*` | claude.ai / api.anthropic.com 连通 | 修网络，或换节点 |
+| 16 | DNS 泄露 `*` | 上游架构无泄露 + 内核加密解析可达 | `fix`（可自动改写 Merge.yaml 的 DNS 托管块） |
 
-设置页「安全基线（更严格）」可以把「生态可达性」升成硬门槛：打开后 claude.ai / api.anthropic.com 连不上就拦启动，即使同时勾了「失败降为警告」。默认关闭。
+### 五种结论
+
+| 结论 | 含义 | 拦启动 | 算不算通过 |
+|---|---|---|---|
+| `ok` | 实测达标 | 否 | 算 |
+| `warn` | 提示，不影响启动 | 否 | **不算通过，也不算失败** |
+| `skip` | 用户主动关闭该项 | 否 | **永远不算通过** |
+| `fail` | 实测不达标 | **是** | 否 |
+| `config` | 环境层没配好（代理组 / 目标国家 / 时区目标缺失），系统无从判定 | **是** | 否 |
+
+`config` 与 `fail` 一样计入 blockers：「没配好」不等于「没问题」。`verdict` 复核一份报告时，全项被关闭会判 `incomplete`（未验证），不会判通过。
+
+### 降级防护（不推荐）
+
+设置页可关闭 8 项非关键检查：**04 IP 一致性 / 08 DNS 隧道 / 09 WebRTC / 12 客户端语言 / 13 ASN 属性 / 14 IP 纯净度 / 15 生态可达性 / 16 DNS 泄露**。
+
+关闭后：
+
+- 主界面常驻橙色「防护已降级」横幅，不可忽略；
+- `check` 的 OK 行追加 `|防护降级:04,08,…`，一眼能看出这台机器不是全量防护；
+- 被关闭的项在报告里是 `skip`，`verdict` 不会把它当通过。
+
+### 安全基线（更严格）
+
+把「生态可达性」升成硬门槛：打开后 claude.ai / api.anthropic.com 连不上就拦启动，**即使同时勾了「失败降为警告」**。默认关闭——网络抖动时不至于把人锁在门外，代价是极端情况下要自己判断。
+
+### 出口基线
+
+**IP 一致性的判据是「现在用的出口是否等于这条实例的固定出口」**，不是「窗口里出现过几个出口」。所以跳到别处被熔断、之后又切回原来那条固定 IP，是正常使用，不会留下告警。
+
+第一次运行把当前出口记为基线，之后按出口类型分级判定（同一实例一周内不应换出口）。确属永久更换出口：
+
+```bash
+~/.local/bin/claude-switch.sh ip-baseline show     # 当前基线与已固定天数
+~/.local/bin/claude-switch.sh ip-baseline accept   # 把当前出口设为新基线
+```
 
 > Kill-Switch 是**进程级急停**而非防火墙级 fail-closed，隧道断开到进程被杀存在已知时间窗口。完整安全边界见 [SECURITY.md](SECURITY.md)。
 
+## 用途声明
+
+本项目用于在合规地区管理多个 Claude 账号的本地环境与登录态，面向因出差、旅居等原因身处支持地区的用户。请遵守 Anthropic 服务条款；禁止用于账号转售、共享、代注册或规避地区限制。本地环境检查只影响本机配置，不改变服务端记录，也不构成账号不被限制的保证。
+
 ## 重点能力
 
-- **四维加权评分**：身份 / 隔离 / 一致 / 守护四个维度，用来诊断和排序。首页**不显示这个分**——圆环里是「16/16」这样一个读数（通过项数 / 总项数），环的粗细只做边框、颜色只回答「能不能启动」。分数低不等于起不来：IP 纯净度偏低会让分掉下来，但它只是软信号，照样能启动。
-- **IP 纯净度**：六源并行（ipquery / ip-api / ipinfo / stopforumspam / ipinfo widget demo / scamalytics 免费页）+ 本地 PTR，类型基线减分。widget 的 `asn.type=isp` 是**正面住宅证据**的主要来源，scamalytics 的欺诈分只做展示口径（可和业界工具直接对照），不参与扣分。代理特征要**两家以上**印证（或 ipquery / widget 自己报出来）才拦启动；只有 ip-api 单方面报、而其余源都说机房时，判机房并标「代理特征(单源)」，只提示不拦。分数是信誉分、判定是「能不能开」，文案里两者分开写（`判定:拦启动 / 判定:仅提示`）—— 同名同分不代表同一结论。
-- **单一源被限流不会拖垮结论**：ipinfo 的 `/json` 与 `widget/demo` 共用同一份免注册额度，共享代理出口很容易把它打满（实测 `429 Rate limit hit`，而且限流按**调用方**算——同一条出口连查 `8.8.8.8`、`1.1.1.1` 也全 429）。运营商名依次问 ipinfo → ipquery → ip-api，`ip_org` 内部自己就走同一条链（不是只有上层才有兜底），缓存里过期的名字在三个源全挂时仍会用来兜底；`asn.type`/`company.type` 按 IP 存 24 小时，刚查到过的证据不会因为下一次没问到就作废。真的整条类型证据都取不到时，文案写「未评级(ipinfo 限流)」+ 标记「·类型源限流」，**不会**劝你换节点——那时我们手上没有任何证据说这个出口不好，劝换节点等于拿自己的取数失败指控你的线路。
-- **一次超时不等于源不可用**：ip-api 走明文 HTTP，经隧道会偶发挂到 4 秒以上（插桩抓到 `curl: (28) Operation timed out after 4004 milliseconds`，而同一时刻单发只要 0.12 秒）。它是「能答话的风险源计数」（`src_n`）的两大来源之一，而 ipinfo 在这类共享出口上常年限流，所以一次超时就会把结论从「两源交叉」压成「仅一家风险源可达 · 封顶 85」。现在 ip-api 的等待从 4 秒放宽到 6 秒，ipquery / ip-api 在并行批次结束后**各重试一次**（只在空响应时重试）；仍然没有回应才按单源处理 —— 重试只筛掉网络抖动，不放宽判定门槛。
-- **住宅拨号线路单独成一档**：类型库（ipinfo `asn.type`）说这是运营商线路、而 ipquery / ip-api 的机房布尔说机房时，不再一律判「机房 · 建议换住宅」，而是判「住宅拨号线路」**75 分、只提示不拦**，并标「机房标志(与类型库冲突)」—— 这类出口就是机场的住宅 IP 池。但 PTR 自曝 `cloud/vps`、或 ipinfo 隐私库直接说 hosting 时仍判机房：逐 IP 的实测比通用布尔硬。
-- **扣分是连续的，封顶只在证据不足时用**：风险分每 5 分扣 1 分信誉（60 分以上封顶扣 12），滥用记录 1 次扣 5 分、45 次以上扣 14，没有「档口跳变」。类型只看结构证据（机房标志 / 代理特征 / Tor / PTR / 运营商名），**不受信誉分影响**——否则同一个出口 risk_score 差 1 分，类型标签、分数和动作建议会一起翻。**住宅要正面证据**（widget `asn.type=isp` / 白名单命中 / PTR 家宽特征）：有正面证据的干净出口就是 100；三者皆无报「类型不明」且**不给数字分数**（「未评级(类型证据缺失)」，放一个猜的分数不如不放），判定照常只提示不拦。风险维度没验成（缺 `risk_score`、只剩一家风险源、或整轮降级）封顶 **85** 且最多只给「仅提示」——「没查」不能冒充「查干净了」。这类结果的文案会明确标出来；它和完整结论一样缓存 24 小时，后台巡检不会为它重复问源——点「重新检查」会立刻重新拉取一次。
-- **节点扫描与应用**：只读扫描当前控路 Selector 的候选节点并排名；「应用最优节点」只在门禁允许时出现，按下时实时复核门禁、切后复查出口国家，任一步不达标自动回滚。当前控制链是自动选路（`Fallback` / `URLTest`，例如 `Selector → Fallback` 只挂两个固定 IP）时，不报错也不算跳过，直接给结论「没有可手动比较的候选 · 保持现状」——那种结构里换节点等于换出口 IP。细节见 [AGENTS.md](AGENTS.md)。
-- **一槽一套环境**：切 A–H 时连同 Claude Code 的 `~/.claude/` 与 `~/.claude.json` 一起换，桌面版和终端不再共用同一份登录态。槽位卡上的 `CLI` 角标表示这个槽位也存了终端状态。
-- **槽位绑定出口**：可以给每个槽位声明「就走这条线」，切过去时先换线路再切账号；没绑定的槽位沿用「本次扫描最优节点」。绑定优先于本次扫描结果。
-- **运行期守护**：放行后每 10s 比对出口、每 60s 跑整轮审计；异常连续两次才停 Claude，拦截写 `incidents.log` 并走窗口横幅 / 菜单栏 / 系统通知三条提醒。
-- **菜单栏常驻**：关窗口只隐藏、Dock 不显示图标；菜单显示当前槽位与最近检查结果。
-- **检查设置与脱敏诊断**：`checks.json` 控制 8 项非关键检查；客户端日志只记命令元数据，诊断包不含 IP、凭据、账号内容。
-- **主动提示与一键更新**：启动并完成核心准备、环境检查后会检查新版；发现核心或 App 更新时主动弹出更新面板，点「立即更新」即可依次更新核心和 App，不再需要复制终端命令。更新继续执行 SHA256 校验、核心回归自检、备份与失败回滚；App 换装完成后退出并重新打开生效。检查失败会保留具体原因，单通道失败不会被另一通道的成功掩盖。
-- **后台自动更新**：用户态 LaunchAgent 每 12 小时检查并安装，核心对照根目录 `SHA256SUMS`，App 对照 Release 的 `SHA256SUMS-release.txt`。自检是**回归对比**——换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚；环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚时原因写入 `~/.claude-switcher/update-rollback.txt`（App 会提示「上次更新被回滚」）。设置里的「后台自动更新 App」关闭后仍会主动提示、由用户手动更新。`touch ~/.claude-switcher/update-hold` 可让后台更新只报告不动手（手动更新不受影响）。
+- **四维加权评分**：身份 / 隔离 / 一致 / 守护四个维度，用来诊断和排序。首页**不显示这个分**——圆环里是「16/16」（通过项数 / 总项数），环的粗细只做边框、颜色只回答「能不能启动」。分数低不等于起不来：IP 纯净度偏低会让分掉下来，但它只是软信号。
+- **一槽一套环境**：切 A–H 时连同 Claude Code 的 `~/.claude/` 与 `~/.claude.json` 一起换，桌面版和终端不再共用同一份登录态。快照走 APFS copy-on-write 克隆，不重复占空间；槽位卡上的 `CLI` 角标表示这个槽位也存了终端状态。终端里开着 `claude` 时切换会被拒绝。
+- **槽位可绑定出口**：给某个槽位声明「就走这条线」，切过去时先换线路再切账号；没绑定的槽位沿用本次扫描最优节点。绑定优先于扫描结果。
+- **运行期守护**：放行后每 10s 比对出口、每 60s 跑整轮审计；异常连续两次才停 Claude，拦截写 `incidents.log` 并走窗口横幅 / 菜单栏 / 系统通知三条提醒。另一路漂移巡检记录时区与代理设置，回滚其它软件偷偷做的改动。
+
+### IP 纯净度怎么算
+
+分数与判定是两把尺子，必须分开读：
+
+- **起始分由类型决定**。有正面住宅证据的干净出口就是 100 分；住宅拨号线路一档 75 分；机房更低。类型只由**结构证据**判定（机房标志 / 代理特征 / Tor / PTR / 运营商名），**不受信誉分影响**——否则同一个出口 risk_score 差 1 分，类型标签、分数和动作建议会一起翻。
+- **风险与滥用按连续刻度扣分**，没有档口跳变：风险分每 5 分扣 1 分信誉（60 分以上封顶扣 12），滥用记录 1 次扣 5 分、45 次以上扣 14。
+- **住宅要正面证据**：ipinfo widget 的 `asn.type=isp`、住宅白名单命中、PTR 家宽特征，三者之一成立才算住宅。三者皆无报「未评级(类型证据缺失)」且**不给数字分数**——放一个猜的分数不如不放，判定照常只提示不拦。
+- **「没查」不能冒充「查干净了」**：缺 `risk_score`、只剩一家风险源、或整轮降级时，分数封顶 **85** 且最多给「仅提示」，文案会明确标出来（`类型预估·未实测信誉` / `风险未验证·封顶`）。这类结果和完整结论一样缓存 24 小时，后台巡检不会为它重复问源；点「重新检查」会立刻重新拉取。
+- **取数失败不冤枉线路**：ipinfo 的 `/json` 与 `widget/demo` 共用同一份免注册额度，共享出口很容易打满（限流按**调用方**算，同一条出口连查 `8.8.8.8`、`1.1.1.1` 也全 429）。真的整条类型证据都取不到时，文案写「未评级(ipinfo 限流)」+ 标记「·类型源限流」，**不会**劝你换节点——那时手上没有任何证据说这个出口不好。
+- **Scamalytics 只做展示口径**：页面声明看不到本 IP 直接流量时，给的是运营商地址池整体先验分，展示为 `欺诈分17(运营商整体·低风险)`，不参与扣分与判定。
+
+分数与「能不能开」会背离：65 分的代理/VPN 节点会被硬门槛排除，49 分的机房节点反而可用。`node-scan` 报告会逐条写出排除原因。
+
+### 节点治理
+
+只读扫描当前控路 Selector 的候选节点并排名，按纯净度给出结论，不切节点、不动守护、不写 `iphistory`。
+
+「应用最优节点」只在门禁允许时出现，按下时实时复核门禁、切后复查出口国家，任一步不达标自动回滚。当前控制链是自动选路（`Fallback` / `URLTest`，例如 `Selector → Fallback` 只挂两个固定 IP）时，不报错也不算跳过，直接给结论「没有可手动比较的候选 · 保持现状」——那种结构里换节点等于换出口 IP。
+
+### 更新链路
+
+两条独立通道，任一失败都不被另一条的成功掩盖：
+
+| 通道 | 对齐 | 校验 | 失败后果 |
+|---|---|---|---|
+| 核心脚本 | 仓库 `main` | 根目录 `SHA256SUMS` | 保留旧核心，流程不继续替换 App |
+| 界面 App | GitHub `latest` 的 app-only 包 | Release 的 `SHA256SUMS-release.txt` | App 回滚旧包，核心不跟着回退 |
+
+**更新后的自检是回归对比**：换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚。环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚原因写入 `~/.claude-switcher/update-rollback.txt`。
 
 ## 安装
 
-### 装到另一台机器：拖入应用程序就行（推荐）
+### 系统要求
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「Applications」**，然后首次打开 App。App 会先校验内嵌的核心脚本、STUN 探针、守护与安装器，再自动安装系统组件；按 macOS 提示输入一次管理员密码，完成后自动继续环境检查。
+| 项目 | 要求 |
+|---|---|
+| 系统 | macOS 13+，Apple Silicon 或 Intel（通用二进制） |
+| 代理 | Clash Verge / FlClash / Shadowrocket / sing-box / ClashX / Surge 任一，TUN 可用 |
+| 运行时 | `python3`（`xcode-select --install` 可获得）、Claude 桌面版 |
+| 出口 | 当前出口国家不能是 CN —— 安装器按出口 IP 自动锁定国家 / 时区 / 地区格式 |
 
-不能打开 DMG 时，下载同版本 `*-macos-universal-full.zip`，解压后同样把 App 拖入「应用程序」。**不需要双击命令、不需要解压隐藏目录、不需要另装 installer-kit、不需要 Xcode。**
+### 方式一：拖入应用程序（推荐）
 
-目标机只需 macOS 13+ / Apple Silicon 或 Intel（通用二进制）/ python3 / 一个正在运行的代理客户端 / Claude 桌面版，且当前出口不能是 CN。App 与核心、守护处于同一发布版本；核心缺失时会自动安装，已有核心但内容与包内版本不同时会自动同步，完全相同则跳过。同步只替换核心、STUN 探针和版本标记，不需要管理员权限，也不会删除账号槽位、快照、环境配置或代理配置。
+从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「Applications」**，然后首次打开 App。
 
-> App 是 ad-hoc 签名、未公证。首次被 Gatekeeper 拦截时，右键点 App →「打开」→ 再确认一次。若安装时未识别到 Clash Verge `select` 代理组，或检测到多个组，App 不会猜测应使用哪一个；请改用 `*-installer-kit.zip` 根目录的 `INSTALL.command` 手动指定。
+顺序是这样的：
+
+1. App 校验内嵌组件（核心脚本、STUN 探针、守护、安装器）的 SHA256；
+2. 以 `installer/install.command --from-app` 安装核心与守护，弹一次管理员授权；
+3. 授权完成后自动继续环境检查，不需要再回终端。
+
+打不开 DMG 时，下载同版本 `*-macos-universal-full.zip`，解压后同样拖入「应用程序」。**不需要双击命令、不需要解压隐藏目录、不需要另装 installer-kit、不需要 Xcode。**
+
+> App 是 ad-hoc 签名、未公证。首次被 Gatekeeper 拦截时，右键点 App →「打开」→ 再确认一次。若安装时未识别到 Clash Verge `select` 代理组，或检测到多个组，App 不会猜测应使用哪一个，会明确退出；请改用 `*-installer-kit.zip` 根目录的 `INSTALL.command` 手动指定。
 
 **不要从旧上游 `YOURSJEYO/claude-switcher` 的 Release 下载**：那里的核心脚本不认识 `node-scan` / `slot-node`，装完点节点扫描会报「脚本执行失败（退出码 2）」。
 
-```bash
-# 校验下载包
-shasum -a 256 -c SHA256SUMS-release.txt
+### 安装器装了什么
 
-# 装完确认核心不是旧版
-~/.local/bin/claude-switch.sh help | grep -E 'node-scan|slot-node'
-```
+| 位置 | 内容 | 权限 |
+|---|---|---|
+| `~/.local/bin/claude-switch.sh` | 核心脚本（所有结论的来源） | 用户 |
+| `~/.claude-switcher/` | STUN 探针、`env.json`、`checks.json`、缓存与日志 | 用户 |
+| `/Library/Application Support/claude-switcher/` | 保镖与时区巡检脚本、时区目标文件 | **root:wheel**，用户态不可写（防提权） |
+| `/Library/LaunchDaemons/local.claude-bodyguard.plist`<br>`/Library/LaunchDaemons/local.tz-watchdog.plist` | 两个 root 守护 | root |
+| `~/Library/LaunchAgents/local.claude-update.plist` | 用户态自动更新（每 12 小时） | 用户 |
 
-其它包只用于特殊场景：
+管理员授权只为写系统目录那部分。**只同步核心**（App 发现核心版本不同）时不需要管理员密码，也不会删除账号槽位、快照、`env.json` 或代理配置。
 
-| 文件 | 什么时候用 |
+### 包对照表
+
+| 文件 | 场景 |
 | --- | --- |
+| `*-macos-universal-full.dmg` / `.zip` | 推荐。App + 全部内嵌组件，拖入即装 |
+| `*-app-only.dmg` / `.zip` | 自包含 App，供已装过旧版时更新界面；核心随包同步 |
 | `*-installer-kit.zip` | 从源码自己编译（需 Xcode），或手动指定多个代理组中的 Claude 专用组 |
-| `*-app-only.dmg` / `.zip` | 同样是自包含 App；核心缺失时自动安装，已有旧核心时自动同步，完全相同则跳过 |
 | `scripts/upgrade-core.sh` | 旧机器只升级核心，不碰账号数据 |
 | `*-windows.zip` / `*-linux.tar.gz` | Windows / Linux Beta |
 
 > `*-installer-kit.zip` 里仍有 `installer/安装.command` 一类中文名文件，解压后可能显示成乱码；kit 只认根目录的 `INSTALL.command`，别去点 `installer/` 下的乱码文件。
 
-### 已装过旧版：怎么升级
+### 升级已安装的旧版
 
 推荐直接换用自包含 App：
 
-1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`。
-2. 将新 App 拖入「应用程序」覆盖旧版；完全退出菜单栏旧 App 后重新打开。App 会先校验内嵌组件：核心缺失时自动安装，已有旧核心时自动同步为包内版本，完全一致则跳过。仅同步核心不会重装守护，也不会要求管理员密码。
-3. 核对 App 版本与 Release 一致；核心哈希应与在线 `SHA256SUMS` 一致：
+1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
+2. 把新 App 拖入「应用程序」覆盖旧版，**完全退出**菜单栏旧 App 后重新打开；
+3. 核对版本与哈希：
 
 ```bash
 plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
@@ -129,30 +204,36 @@ shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
-**别照抄文档里写死的哈希**——核心脚本每次修复都会变。只改核心脚本的版本仍可用 `scripts/upgrade-core.sh` 升级；同时改了 App 与核心的版本，推荐直接拖入新版 App。升级完成后点一次「一键修复」。
+**别照抄文档里写死的哈希**——核心脚本每次修复都会变。升级完成后点一次「一键修复」，让置顶规则跟新核心重新对齐。
+
+只改核心、不动界面的版本可用 `scripts/upgrade-core.sh`；同时改了 App 与核心的版本，直接拖入新版 App 更省事。
 
 ### 在 App 内检查并更新
 
-从 `1.8.17-dev` 起，App 完成启动准备与环境检查后，会主动检查两个更新通道：
+App 完成启动准备与环境检查后，会主动检查两个通道，发现新版就弹出「版本更新」面板：两条通道各一行，带「可更新 / 已是最新 / 检查失败」徽章与版本号，原始输出收进「技术细节」折叠区。
 
-- **核心脚本**：对齐仓库 `main`，校验仓库根目录的 `SHA256SUMS`，并在替换后做环境回归自检。
-- **App 界面**：对齐 GitHub `latest` Release 的 app-only 包，校验随 Release 提供的 `SHA256SUMS-release.txt`。
+点**「立即更新」**后：先更新核心 → 成功后再下载、校验并原子替换 App → 主按钮变成**「重新启动 App」**。更新期间禁止退出，也会暂停检查、修复和切换账号；App 换装不会强杀当前进程，**重启后才是新界面**。
 
-发现任一新版会主动弹出「版本更新」面板。点**「立即更新」**后，App 先更新核心，成功后再下载、校验并原子替换 App；不需要复制终端命令。更新期间会禁止退出，也会暂停检查、修复和切换账号。App 换装不会强杀当前进程，**退出并重新打开后才是新界面**。
+设置里的**「后台自动更新 App」**只控制每 12 小时的后台安装通道；关闭后启动提示与手动更新仍可用。`touch ~/.claude-switcher/update-hold` 也只暂停后台更新。
 
-设置里的**「后台自动更新 App」**只控制每 12 小时的后台安装通道。关闭后，启动提示和手动「立即更新」仍然可用；`~/.claude-switcher/update-hold` 也只暂停后台更新，手动更新不受影响。
-
-只想检查、不写入任何运行工件时，可运行：
+只想检查、不写入任何运行工件：
 
 ```bash
 ~/.local/bin/claude-switch.sh update-check
 ```
 
-它会同时检查核心与 App；`CORE_UPDATE` / `APP_UPDATE` 分别报告 `current`、`available` 或 `error`（App 不支持时可为 `skipped`），`UPDATE_AVAILABLE=1` 表示至少一个通道有新版。任一通道检查失败时，命令整体返回非零，但另一通道的结果仍会保留。
+输出字段：
+
+| 字段 | 取值 |
+|---|---|
+| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `error`（App 不支持时为 `skipped`） |
+| `CORE_REMOTE_DATE` | 核心远端版本日期 |
+| `APP_LOCAL` / `APP_REMOTE` | 本地与远端 App 版本 |
+| `UPDATE_AVAILABLE` | `1` 表示至少一个通道有新版 |
+
+任一通道检查失败时命令整体返回非零，另一通道的结果仍保留。
 
 ### 从源码安装
-
-**系统要求**：macOS 13+ · Clash Verge / FlClash / Shadowrocket / sing-box / ClashX / Surge 任一（TUN 可用）· Claude 桌面版 · python3 · 出口国家不能是 CN。
 
 ```bash
 git clone https://github.com/huanfine/claude-switcher.git
@@ -160,196 +241,161 @@ cd claude-switcher
 # 双击 installer/安装.command，自动识别代理客户端、代理组名与地区目标
 ```
 
-安装器在本机编译界面 App、装入核心脚本与保镖 / 时区巡检。产物为 ad-hoc 签名、未公证，首次被 Gatekeeper 拦截时右键打开，或到「系统设置 → 隐私与安全性」放行；手动打包见 `scripts/package-macos.sh`。打 `v*` 标签推送即触发 `.github/workflows/release.yml` 自动构建并发布全平台安装包。
+安装器在本机编译界面 App、装入核心脚本与保镖 / 时区巡检。产物为 ad-hoc 签名、未公证，首次被 Gatekeeper 拦截时右键打开，或到「系统设置 → 隐私与安全性」放行。手动打包见 `scripts/package-macos.sh`；打 `v*` 标签推送即触发 `.github/workflows/release.yml` 自动构建并发布全平台安装包。
 
-Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md)。浏览器侧检测页在 `docs/`，线上地址 [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/)（需在仓库 Settings → Pages 选 `main` / `/docs` 启用），本地预览见 [docs/WEB-README.md](docs/WEB-README.md)。
+Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md)。浏览器侧检测页在 `docs/`，线上地址 [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/)，本地预览见 [docs/WEB-README.md](docs/WEB-README.md)。
 
-## 新界面 + 旧核心脚本（扫描报「退出码 2」）
+### 多代理客户端
 
-`*-app-only.zip` / `*.dmg` 也是自包含 App：**核心缺失时会自动安装同版核心；已有旧核心时会先校验内嵌组件，再自动同步为同版核心**。同步失败时 App 会保留旧核心并显示失败原因。如果仍在启动后看到下面的提示，说明当前运行的是不带内嵌组件的旧 App，或核心同步没有成功：
+| 客户端 | 规则置顶 | 说明 |
+|---|---|---|
+| Clash Verge | 自动写入并验证，失败回滚 | 默认首选；`fix` 会重启一次客户端让规则生效 |
+| FlClash | 自动写入并验证 | 同上，配置路径不同 |
+| Shadowrocket | 需自己加 DOMAIN-SUFFIX 规则 | 以 VPN 配置形式存在，`scutil --nc list` 可见 |
+| sing-box / ClashX / Surge | 保持各自规则 | 工具只做检查，不改它们的配置 |
 
+换客户端：界面下拉框切换，或 `set-client <mode>`（`clash-verge|flclash|shadowrocket|sing-box|clashx|surge|auto`），切换后自动重审。
+
+## 使用
+
+### 首次使用
+
+1. 打开 App，等 16 项检查跑完；
+2. 红项点「一键修复」——它只修脚本能修的（时区、Locale、IPv6、DNS 架构、置顶规则、WebRTC 策略）；
+3. 出口 IP、ASN 属性、IP 纯净度、生态可达性取决于线路和订阅，按钮不会让它们变绿，得换节点；
+4. B/C/D 三个槽位首次各登录一次，之后 A–H 随切随用。
+
+### 日常操作
+
+- **切账号**：界面点槽位卡，或 `switch A|B|C|D`。桌面版和终端里的 `claude` 各算一套状态，切槽位时两份一起换。
+- **换地区**：换国家节点后跑 `set-region`，重新锁定国家 / 时区 / 地区格式三件套。
+- **固定出口**：先 `node-scan` 扫一次，再点槽位卡右上角的链接图标从候选里选一条，或用 `slot-node` 命令；解除绑定即回到「每次按扫描结果决定」。
+- **看历史**：`~/.claude-switcher/` 下 `last-report.json`（最近一次结构化报告）、`iphistory-*.log`（出口历史）、`incidents.log`（运行期拦截）、`update.log`（自动更新）。
+
+### 典型场景
+
+**第一次在新机器上装好**
+
+1. 确认代理已连上目标国家节点，`curl -s https://www.cloudflare.com/cdn-cgi/trace | grep loc=` 不是 `CN`；
+2. 拖 DMG 装 App → 输入一次管理员密码 → 等 16 项检查跑完；
+3. 红项点「一键修复」，剩下的红项看是不是线路问题（出口 IP / ASN / 纯净度 / 生态可达性只能换节点）；
+4. 「应用程序」里再打开一次确认菜单栏有图标；
+5. 进槽位面板登录 A / B，需要终端隔离的槽位再登录一次 `claude`。
+
+**换到另一个国家**
+
+1. 客户端里换到目标国家的节点；
+2. `~/.local/bin/claude-switch.sh set-region` —— 重新锁定国家 / 时区 / 地区格式三件套，同时把 root 巡检的时区目标一起改掉；
+3. 跑一次 `check` 确认出口国家、时区、Locale 三项都跟着变了；
+4. 出口确实换成了新的固定 IP，且以后不再改回来，才需要 `ip-baseline accept`。
+
+**把账号搬到另一台机器**
+
+```bash
+# 旧机器：导出（密码从 stdin 读，不进 shell 历史）
+~/.local/bin/claude-switch.sh snapshot-export B ~/Desktop/B.dmg
+# 新机器：导入（目标槽位必须为空，否则拒绝）
+~/.local/bin/claude-switch.sh snapshot-import ~/Desktop/B.dmg B
 ```
-扫描失败：脚本执行失败（退出码 2）
-用法: claude-switch.sh check|checkdetail|fix|status|switch A|B|C|D|set-region|...
-```
 
-`用法` 那行里没有 `node-scan` / `slot-node`，就说明核心脚本还是旧版。**旧版（v1.7.1 一带）的 `update` 指向原上游仓库，直接跑 `update` 拉不到本仓库的新核心**，所以界面会给一条专用升级命令，在终端执行：
+搬过去的是整目录登录态，包括设备指纹与凭据；**新机器仍要各自跑一次 16 项检查**，环境不会跟着快照走。
+
+**只升级核心、不动界面**
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
-```
-
-它从 `main` 下载核心脚本与 `SHA256SUMS`，逐项校验哈希、备份旧脚本、迁移 `env.json`、跑 `help` / `status` 自检；任一步失败自动回滚到升级前。也可以直接下载最新的 `*-installer-kit.zip` 重装（kit 里附带了同一份脚本）。升级完成后 `update` 就恢复指向本仓库。
-
-> 账号切换在旧核心下仍可正常使用，只是节点扫描会跳过——不会因此把人卡在旧账号上。
-
-### 升级核心后必须再跑一次 `fix`
-
-`upgrade-core.sh` 只替换脚本，**不碰** Clash Verge 的全局脚本，也不重启客户端。置顶规则写在 `profiles/Script.js` 里，所以升级完要再跑一次：
-
-```bash
 ~/.local/bin/claude-switch.sh fix
+shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 ```
 
-只升级不跑 `fix`，「规则置顶」会一直红，看起来像「升级完全没用」。若 `fix` 报「无变化」但内核首条仍不是 UDP 规则，说明 Script.js 里还有一段在你管理块之后定义的 `main`，把我们的注入覆盖了——1.8.9 起管理块固定追加到文件末尾，重跑 `fix` 即可修正。判断依据看自检输出的 `script_structure` 段：
+**怀疑线路有问题**
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/diagnose-install.sh)
-```
+1. `node-scan` 只读扫描，看排名与每条的排除原因（它不切节点、不动守护）；
+2. 想换：界面点「应用最优节点」，或 `node-apply <节点名>` —— 门禁不允许时不会出现该入口；
+3. 只想固定到某条线：`slot-node set B <节点名>`，之后切到 B 就先换线路再切账号。
 
-自检里的 `expect_sha256` 从发布清单实时取，取不到会写 `unknown` —— 它不再写死某个哈希值，所以「版本不符」这句话本身是可信的。
+### 命令速查
 
-### 菜单栏看不到图标 / 桌面 App 没有图标
+路径前缀均为 `~/.local/bin/claude-switch.sh`。完整参数与结论含义运行 `help`（按「日常 / 出问题时 / 区域与客户端 / 槽位与出口 / 维护」分组）。
 
-App 是 `LSUIElement`，**设计上就不常驻程序坞**，唯一常驻入口是菜单栏那一项。菜单栏塞满时 macOS 会静默折叠多余的项，于是看起来像「双击了但什么都没发生」。两条退路：
+**检查与报告**
 
-- 从「应用程序」双击「Claude 环境检查器」→ 直接打开主窗口（不会另起一个进程）。
-- 想在程序坞也留一个入口：菜单里勾「在程序坞显示图标」，或执行
-
-```bash
-defaults write local.claude-switcher showInDock -bool true
-```
-
-「应用程序」里的 App 图标显示成空白，通常是 Finder 图标缓存没跟上：移除旧 App，重新从 DMG 拖入，再 `touch "/Applications/Claude 环境检查器.app"` 并重新打开。图标文件本身没坏：`AppIcon.icns` 有 10 个尺寸、约 677 KB，自检的 `icns_bytes` 会打出来。
-
-## 当前节点不支持 UDP（WebRTC 与「规则置顶」一起红）
-
-HTTP / 部分不支持 UDP 的节点在运行时内核里是 `udp:false`。`proxy` 策略要求节点能承载 UDP（否则 STUN 流量可能直连泄漏），所以 `WebRTC` 和「规则置顶」会一起判 fail，文案也一样——后者其实没在测规则，是被同一道前置校验连坐。
-
-点**「一键修复」**即可：它会先把 WebRTC 策略落盘成 `reject`（UDP 流量直接拒绝，同样不泄漏），再按新策略写入并验证置顶规则，期间会重启一次代理客户端。也可以手动切：
-
-```bash
-~/.local/bin/claude-switch.sh set-webrtc-policy reject   # 或换回 proxy
-```
-
-想维持 `proxy` 策略，就在客户端里换一个支持 UDP 的节点。
-
-> `IP纯净度` 显示「类型预估·未实测信誉」或「风险未验证·封顶」时，说明风险维度这次没验成——前者是风险源全都没答上来（widget 也计一个源），分数只是按运营商名推出的类型基线；后者是拿到了类型证据（至少一个源答了）但拿不到风险分，分数封顶 85、判定最多到「仅提示」。两种都不是实测信誉。后台巡检不会为它们重复问源，点「重新检查」会立刻重新拉取一次。
-
-## 出口 IP 评分看起来不对
-
-先看检查项里的文字，对号入座：
-
-| 现象 | 原因 | 现状 |
-|---|---|---|
-| 分数后拼着 `;; connection timed out;` | 反向解析超时把 `dig` 的诊断行当成了 PTR，既冒充「这个 IP 存在」，又被当成运营商名 | 已修，诊断行一律丢弃 |
-| 什么都没改、出口也是固定 IP，欺诈分却从 0 变 17 | Scamalytics 对这个地址没有独立流量采样时，给的是**运营商地址池的整体先验分**（页面原话：no visibility into the web traffic directly from …，based on the overall risk from GTT）。2026-12-06 实测同 /24 的 `.38` / `.39` / `.1` 三个地址同为 17 分 | 已改成带口径展示：`欺诈分17(运营商整体·低风险)`；逐 IP 有采样时不加这个标注。该分数只做展示，不参与扣分与判定 |
-| 分数忽高忽低、时好时坏、偶尔挂「风险源不可达」 | `.purity-cache.lock` 残留（进程被 kill / 断电），此后所有评分都写不进缓存，每次检查重新打四个网络请求 | 已修，超过 60 秒的锁自动回收；抢不到锁也不丢本次结果 |
-| 三家源都说不是机房、风险分为 0，却报「机房 · 建议换住宅 IP」 | 早期版本把「运营商名不在住宅白名单」直接当成机房，而白名单只覆盖 11 个国家几十家运营商 | 已修：改成证据驱动判型——只看机房标志 / 代理特征 / Tor / PTR / 运营商名，信誉分不再参与类型判定；三家源都说不是机房就判住宅，证据不足才退「类型不明」。ASN 属性也不再对未收录的运营商报机房 |
-| 升级到新版后，界面里**还**是写「疑似机房 / 类型不明」 | 界面上的每条结论都来自 `~/.local/bin/claude-switch.sh`，App 自己不判型。只换 App（`*-app-only.*`）不会更新脚本 | 先核对：`shasum -a 256 ~/.local/bin/claude-switch.sh` 与仓库 `SHA256SUMS` 是否一致；不一致就跑 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)` |
-
-同一台机器、同一个出口 `66.17.65.38`（AS3257 GTT）的实测对照，三个版本的演化正好说明口径为什么改成「正面证据」：更早的核心报「疑似机房 · 70/100 类型不明」（把「运营商名没收录」当成机房）；中间一版报「评分 70/100 · 住宅宽带 · 无正面住宅证据 · 判定:仅提示」（把「没查到异常」判成住宅，再因拿不到正面证据封顶 70 —— 同一个出口被一套猜测摆布两次）；当前核心报「评分 100/100 · 住宅宽带 · GTT Communications Inc. ·欺诈分17(运营商整体·低风险) · 判定:ok」—— ipinfo widget 的 ASN 分类库明确给 `asn.type=isp`（正面证据成立），Scamalytics 页面对该地址声明「没有本 IP 采样」，分数是 GTT 整体先验（2026-11-21 同一页面为 0，2026-12-06 为 17，出口没变），ip.net.coffee 给 98，数字终于和业界对得上。差别只在脚本版本，不在 App。
-
-分数是 IP 信誉（宽口径），「能不能拿它开 Claude」由硬门槛单独决定，两者会背离：例如 65 分的代理/VPN 节点会被硬门槛排除，49 分的机房节点反而可用。`node-scan` 报告会逐条写出排除原因。
-
-`reject` 策略下 UDP 已在规则层直接拒绝，节点支不支持 UDP 不再是硬门槛；此时扫描表不会再把正在用的 HTTP 节点标成「UDP 未标注 · 不可用」。
-
-## 一键修复显示 ✗，但单独检查又是绿的
-
-`fix` 写完扩展脚本后会重启一次代理客户端。早期版本在 TUN 设备刚起来、默认路由尚未收敛时就立刻探测出口，拿到空 `trace`，于是收尾报 `WebRTC ✗ 未获取有效的 IPv4 出口`、`出口IP ✗ (无/未知)` 并 `exit=1`；可规则其实已经写入并验证加载了。现在只有这条确实重启过的路径会先等出口回来再复测；规则无变化、没重启时一次请求都不多发。
-
-## 点了「一键修复」却看着什么都没修
-
-`1.8.7-dev` 起界面会把三种情况分开说清楚，不再一律打成「脚本执行失败」：
-
-- **脚本压根没跑起来**（前置校验就退出，日志里 `duration_ms=0`）：界面显示原始错误和一句能照做的提示。最常见的原因是菜单栏 App 从 Finder 启动时继承的 PATH 极简、找不到 `python3`，而安装器是在终端里做的检查；核心脚本现在按绝对路径解析解释器，不再赌 PATH。真缺解释器时按提示跑 `xcode-select --install`。
-- **流程跑完了、收尾复测判失败**：以前 `fix` 一返回非 0，界面就把所有 `FIX:` 回执清空，只留「脚本执行失败（退出码 1）」，看着像一项都没修。现在保留「N 项已修复」的回执，点名剩下需要手动处理的项，再重新检查一次。
-- **本来就不是脚本能修的项**：出口 IP、ASN 属性、IP 纯净度、生态可达性取决于你的线路和订阅，按钮不会让它们变绿。DNS 泄露（第 16 项）检出上游架构问题时可以一键修复（自动改写 Merge.yaml 的 DNS 托管块）；换线路、固定出口这类操作仍要你自己来，节点扫描与槽位绑定走 `node-scan` / `slot-node` 命令（见命令速查）。
-
-排查时点界面「导出诊断日志」即可：`1.8.7-dev` 起压缩包里多一份 `last-fix.log`，是最近一次修复的逐步 `FIX:` 输出（IP、本机路径、凭据已脱敏）。想看更完整的逐步输出，在**出问题那台 Mac** 的终端里跑一行，把桌面生成的 `claude-fix-diagnosis.txt` 发回来：
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/diagnose-fix.sh)
-```
-
-它会原样跑一次 `fix`（可能弹一次管理员密码框），记录每一步、退出码和复查结果。
-
-## 「规则已是最新」和「UDP 3478 规则没置顶」同时出现
-
-这是 `last-fix.log` 里最容易被忽略的一种自相矛盾：
-
-```text
-FIX:置顶规则 ✓ 规则已是最新,未重启客户端
-FIX:WebRTC ✗ UDP 3478 规则没置顶 · 点「一键修复」
-```
-
-`write_merge_rules` 只比较磁盘上的 `Script.js` / `Merge.yaml`，内容没变就回报「无变化」；`clash_rules verify` 读的却是**运行中内核**的 `/rules`。客户端冷启动、TUN 重建、或全局扩展脚本被临时关掉时，文件是对的、内核里却没那条置顶规则。旧逻辑一见「无变化」就打勾跳过重启，收尾复测必然再次失败，还叫你「点「一键修复」」——点多少次都停在原地。
-
-现在「无变化」分支会先问一次内核：两边都认了才省下重启；只有「运行规则未按策略置顶」这类**重启真能解决**的失败才重启客户端并等 `verify` 通过；节点不支持 UDP、不在规则模式、代理组不对等重启也没用的原因会直接说明，不白等一次 TUN 重建。收尾也不再叫你点同一个按钮。
-
-> 这一版（`1.8.8-dev`）只在核心脚本里改，界面 App 没有改动。**仅限已经装了 1.8.7-dev 的机器**不必重下整包，跑一次核心升级即可；界面版本落后更多时仍按上一节重跑 full 包：
->
-> ```bash
-> bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
-> ```
->
-> 升级后用 `shasum -a 256 ~/.local/bin/claude-switch.sh` 与仓库 `SHA256SUMS` 核对。
-
-## 检查更新或更新失败
-
-更新面板会保留具体失败阶段与原始原因，不再用一句「脚本执行失败」掩盖核心或 App 的实际错误。
-
-| 现象 | 含义 | 处理 |
-|---|---|---|
-| 「检查更新失败」 | 核心或 App 至少一个通道无法完成版本检查；另一通道的结果不会被抹掉 | 看面板里的具体原因，确认 GitHub、raw 文件与 Release 可达后点「重新检查」 |
-| 「核心更新失败」 | 下载、SHA256、语法检查或更新后的回归自检未通过；流程不会继续替换 App | 旧核心会保留；稍后重试，或下载最新 `*-full.dmg` 覆盖安装。若显示回滚提示，可查看 `~/.claude-switcher/update-rollback.txt` |
-| 「App 更新失败（核心已更新）」 | 核心已经成功，App 的下载、校验、换装或自检失败；App 回滚到旧包，核心不会跟着回退 | 网络与磁盘恢复后重试「立即更新」，或运行 `~/.local/bin/claude-switch.sh update-app` |
-| 提示后台 App 更新已熔断 | 连续两轮 App 换装失败，后台自动通道已停用 | 手动 `update-app` 仍可执行，成功后熔断解除；先检查磁盘余量与 Release 工件是否可达 |
-| 更新完成但界面还是旧的 | 当前进程仍加载换装前的 App | 从盾牌菜单退出后重新打开；更新不会强制结束正在运行的 App |
-| 启动时没有弹更新面板 | 没有新版、首轮检查尚未结束，或更新检查失败 | 从菜单打开「版本更新」点「重新检查」；只看 `update --check` 会漏掉 App 通道 |
-
-App 换装在磁盘余量低于 500 MB，或检查、修复、切换正在进行时会跳过；等待当前操作结束、释放磁盘后再试。更新成功只代表工件已换新，不代表环境审计已经放行，重新打开后仍会执行正常检查。
-
-## 日常使用
-
-1. 双击桌面应用图标 → 等 16 项检查；硬性项全绿再选账号启动，红项用「一键修复」。
-2. B/C/D 首次各登录一次，之后 A–H 随切随用、互不干扰。桌面版和终端里的 `claude` 各算一套状态，切槽位时两份一起换；**终端里开着 `claude` 时不能切**，先退出再点。
-3. 换国家节点后跑 `~/.local/bin/claude-switch.sh set-region` 重新锁定国家 / 时区 / 地区格式。
-4. 换代理客户端在界面下拉框切换，或 `set-client <mode>`；切换后自动重审。
-5. 要给某个槽位固定出口：先用 `node-scan` 扫一次（结果在报告与「IP 纯净度」面板里），再点槽位卡右上角的链接图标，从候选里选一条；也可以直接用下表 `slot-node` 命令。想还原成「每次按扫描结果决定」，解除绑定即可。
-
-## 命令速查
-
-下表路径前缀均为 `~/.local/bin/claude-switch.sh`；完整参数与结论含义运行 `help`（按「日常 / 出问题时 / 区域与客户端 / 槽位与出口 / 维护」分组）。
-
-| 场景 | 命令 |
+| 命令 | 说明 |
 |---|---|
-| 逐项检查 / 静默总检 | `checkdetail` / `check` / `checkdetail --json` |
-| 报告契约 | `report [报告]`（稳定 ID / 证据 / 配置指纹，不重新探测） |
-| 启动租约 | `lease` / `lease-check`（120 秒；绑定报告、环境指纹与核心脚本） |
-| 一键修复 | `fix` |
-| 切账号 / 状态 | `switch A\|B\|C\|D` / `status` |
-| 运行期巡检 | `watch [间隔] [整轮周期]` |
-| 节点扫描 / 应用 | `node-scan` / `node-apply [节点名]` |
-| 槽位绑定出口 | `slot-node list` / `slot-node get <A\|B\|C\|D>` / `slot-node set <A\|B\|C\|D> <节点名>` / `slot-node clear <A\|B\|C\|D>` |
-| 重锁地区 / 换客户端 | `set-region` / `set-client <mode>` / `get-client` |
-| WebRTC UDP 策略 | `set-webrtc-policy <proxy\|reject>`（节点不支持 UDP 时一键修复会自动切 `reject`） |
-| 故障演练 / 离线复核 | `drill [--auto\|--manual]` / `verdict [报告]` / `evidence <file>` |
-| 只读体检 | `fingerprint` / `cli-info` / `diagnose-proxy --proxy URL` / `open-safe <url>` |
-| 检查开关 | `get-check-config` / `set-check-config <json>` |
-| 快照 / 诊断 | `snapshot-export` · `snapshot-import` / `export-diagnostics <file>` |
-| 检查更新 | `update-check`（核心 + App 双通道，只读） |
-| 更新核心 / App | `update [--check\|--auto]` / `update-app [--check]` |
+| `check` | 静默总检，只输出一行结论 |
+| `checkdetail` | 16 项逐项明细 |
+| `checkdetail --json` | 版本化报告 `claude-switcher-report/2`，同时写 `last-report.json` |
+| `report [报告]` | 把已有文本报告转成同一格式，不重新探测 |
+| `verdict [报告]` | 只读复核，输出 `established` / `violated` / `incomplete` |
+| `evidence <file>` | 把检查结果落成 JSON（0600，只新建不覆盖） |
+| `drill [--auto\|--manual]` | fail-closed 演练：证明代理断开时不会直连 |
+| `lease` / `lease-check` | 签发 / 校验 120 秒启动租约 |
 
-快照导出优先使用加密 DMG；当系统磁盘映像服务不可用时，会自动改写为同样受密码保护的兼容归档，`snapshot-import` 两种格式都能识别。
+**修复与切换**
 
-### 版本化检查报告
+| 命令 | 说明 |
+|---|---|
+| `fix` | 一键修复，写规则后会重启一次代理客户端 |
+| `switch A\|B\|C\|D` | 切换账号槽位（终端开着 `claude` 时拒绝） |
+| `status` | 当前槽位与环境状态 |
+| `set-region` | 换国家节点后重锁地区三件套 |
+| `set-client <mode>` / `get-client` | 更换 / 查看代理客户端 |
+| `set-webrtc-policy <proxy\|reject>` | WebRTC UDP 策略 |
 
-`checkdetail --json` 在完成同一轮检查后输出 `claude-switcher-report/2`，并写 `~/.claude-switcher/last-report.json`；`report [报告]` 只把已有文本报告转成同一格式，不重新探测。报告包含 16 个稳定检查 ID、关键性、逐项证据/建议、配置指纹、核心脚本哈希和 30 分钟有效期。旧的文本 `checkdetail`、`verdict` 与 `evidence` 行为不变。App 已优先调用 `checkdetail --json`，按稳定 ID 填行；旧核心忽略参数时复用同一份文本输出，退出码 2 拒绝时才补跑一次文本命令。报告只是检查快照；启动授权走 `lease`，默认 120 秒，并绑定 `report_id` / 配置指纹 / 核心脚本。`switch` 在 `open -a Claude` 前校验租约，拉起后立即撤销；环境、检查开关、节点、槽位或账号变化也会撤销。
+**节点与出口**
 
-报告里的 `probes` 是可选扩展，不参与 `config_fingerprint`，旧报告没有该字段时仍按原语义解析和签发租约。`probes.proxy` 记录正常代理链路的连通性/延迟（`status` / `http_code` / `latency_ms`）；`probes.direct` 在 TUN 开启时固定为 `unknown`，`reason=not_measured_while_tun_up`，不把“没测”写成 0；`probes.drill` 记录最近一次演练的 `tcp` / `dns` / `webrtc` 计数，每项都有 `status`、`success`、`failure`、`elapsed_ms`，探针或命令不可用时这三个数值为 `null`。
+| 命令 | 说明 |
+|---|---|
+| `node-scan` | 只读扫描候选节点并按纯净度排名 |
+| `node-apply [节点名]` | 门禁允许时切到最优节点并固定，不达标自动回滚 |
+| `slot-node list / get / set / clear` | 槽位与出口的绑定管理 |
+| `ip-baseline show / accept` | 查看 / 重设本实例的固定出口 |
 
-报告里的 `fail_closed` 字段恒在，回答的是另一个问题：**「代理挂了会不会直连」这件事被证明过没有**。取值 `unverified`（没跑过演练）/ `violated`（演练证明会直连）/ `established`（演练通过且证据在 7 天内）/ `stale`（证据过期或时间读不出来）。它是软信号——不拦启动、不进 `blockers`、不参与 `config_fingerprint`，但会追加到 `check` 的 OK 行并常驻显示在主界面。**16 项全绿只证明流量此刻走了代理**，证明不了故障时不直连；后者只有 `drill` 能验。旧报告缺这个字段时按 `unverified` 处理，不当成通过。
+**维护**
 
-排障手册、架构纪律与验收标准见 [AGENTS.md](AGENTS.md)；分层结构、契约演进与已知缺口见 [ARCHITECTURE.md](ARCHITECTURE.md)；行为变化按时间倒序记在 [CHANGELOG.md](CHANGELOG.md)。
+| 命令 | 说明 |
+|---|---|
+| `watch [间隔] [整轮周期]` | 运行期巡检（默认 10s / 60s） |
+| `fingerprint` | 设备指纹体检（字体地区特征 / GPU / 虚拟机） |
+| `cli-info` | Claude Code CLI 只读体检（版本 / 安装方式 / 多份冲突） |
+| `diagnose-proxy --proxy URL` | 独立代理传输诊断 |
+| `open-safe <url>` | 一次性隔离浏览器打开链接，窗口关闭即销毁临时 profile |
+| `snapshot-export <槽位> <file>` / `snapshot-import <file> <槽位>` | 账号快照导出 / 导入 |
+| `export-diagnostics <file>` | 脱敏诊断包 |
+| `get-check-config` / `set-check-config <json>` | 读取 / 修改检查项开关 |
+| `announcements check` / `announcements read` | 通告检查与已读 |
+| `update-check` | 只读检查双通道更新 |
+| `update [--check\|--auto]` / `update-app [--check]` | 更新核心 / 更新 App |
+
+### 配置文件
+
+| 文件 | 作用 | 键 |
+|---|---|---|
+| `~/.claude-switcher/env.json` | 环境层。安装器用 `env-set` 写入，运行期只读 | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
+| `~/.claude-switcher/checks.json` | 检查项开关 | `disabled`（关闭的项）/ `strict`（升为硬门槛的项）/ `allowOptionalFailures` / `logging` / `app_auto_update` |
+| `/Library/Application Support/claude-switcher/tz-target` | root 巡检的时区目标 | 由 `fix` / `set-region` 原子发布（root:wheel 644） |
+
+两条纪律：**环境值不要写进代码**（改 `env.json` 用 `env-set`，不要 `sed` 改脚本）；**`env.json` 损坏时核心会直接 fail**，因为环境值错会把规则写进错误的代理组——这时用 `env-set` 重建。
+
+### 报告、租约与证据
+
+`checkdetail --json` 在完成同一轮检查后输出 `claude-switcher-report/2` 并写 `~/.claude-switcher/last-report.json`；`report [报告]` 只把已有文本报告转成同一格式，不重新探测。报告含 16 个稳定 ID、关键性、逐项证据与建议、配置指纹、核心脚本哈希，有效期 30 分钟。
+
+- **启动授权走租约**：`lease` 默认 120 秒，绑定报告 ID / 配置指纹 / 核心脚本；`switch` 在拉起 Claude 前校验、拉起后立即撤销。环境、检查开关、节点、槽位或账号变化都会撤销租约。
+- **`probes` 是可选扩展**，不参与 `config_fingerprint`，旧报告没有该字段时仍按原语义解析。`probes.proxy` 记代理链路连通性（`status` / `http_code` / `latency_ms`）；`probes.direct` 在 TUN 开启时固定为 `unknown`（`reason=not_measured_while_tun_up`），不把「没测」写成 0；`probes.drill` 记最近一次演练的 `tcp` / `dns` / `webrtc` 计数，不可用时为 `null`。
+- **`fail_closed` 字段恒在**，回答「代理挂了会不会直连这件事被证明过没有」：`unverified`（没跑过演练）/ `violated`（演练证明会直连）/ `established`（演练通过且证据在 7 天内）/ `stale`（证据过期或时间读不出来）。它是软信号——不拦启动、不进 blockers，但会追加到 `check` 的 OK 行并常驻主界面。旧报告缺这个字段时按 `unverified` 处理，不当成通过。
+
+### 快照
+
+槽位快照导出优先使用加密 DMG（AES-256），密码经 stdin 读入，不落命令行历史；系统磁盘映像服务不可用时自动改写为同样受密码保护的兼容归档，`snapshot-import` 两种格式都能识别。**目标槽位非空会拒绝导入**，避免覆盖现有登录态。
 
 ## 平台能力矩阵
 
-三个平台共用同一套报告格式与检查 ID，但**防护深度不一样**。装之前先看清自己这个平台有什么：
+三个平台共用同一套报告格式与检查 ID，但**防护深度不一样**：
 
 | 能力 | macOS | Windows（Beta） | Linux（实验） |
 |---|---|---|---|
-| 逐项检查 | 16 项 | 14 项（缺 IP纯净度 / 更优节点） | 14 项（同左） |
+| 逐项检查 | 16 项 | 14 项（缺 IP 纯净度 / 更优节点） | 14 项（同左） |
 | 报告 v2 / 离线转换 | ✓ | ✓ | ✓ |
 | 一键修复 / A–H 切换 | ✓ | ✓ | ✓ |
 | 保镖（代理进程没了就停 Claude） | ✓ root LaunchDaemon | ✓ 计划任务 | ✓ |
@@ -366,12 +412,26 @@ App 换装在磁盘余量低于 500 MB，或检查、修复、切换正在进行
 
 缺的那几项不是「以后补」，是当前的真实边界：**没有 `drill` 就无从证明 fail-closed，没有 `watch` 就只覆盖「代理进程没了」，不覆盖「出口悄悄换了」**。Windows / Linux 上「检查全绿」的含义比 macOS 弱，别按同一套预期使用。
 
+## 遇到问题
+
+完整处理办法见 **[排障手册](docs/troubleshooting.md)**，下面按症状直接跳：
+
+| 症状 | 去哪看 |
+|---|---|
+| 装完点节点扫描报「退出码 2」 | [§1 装完却是旧核心](docs/troubleshooting.md#1-装完却是旧核心) |
+| 升级核心后「规则置顶」一直红 | [§2 升级核心后规则置顶一直红](docs/troubleshooting.md#2-升级核心后规则置顶一直红) |
+| 菜单栏没有图标 / 图标是空白 | [§3 菜单栏看不到图标](docs/troubleshooting.md#3-菜单栏看不到图标) |
+| WebRTC 和「规则置顶」一起红 | [§4 节点不支持 UDP](docs/troubleshooting.md#4-节点不支持-udp) |
+| 分数变了 / 欺诈分突然不是 0 | [§5 出口 IP 评分看起来不对](docs/troubleshooting.md#5-出口-ip-评分看起来不对) |
+| 一键修复报 ✗，单独检查却是绿的 | [§6 一键修复报错但单独检查是绿的](docs/troubleshooting.md#6-一键修复报错但单独检查是绿的) |
+| 点了「一键修复」看着什么都没修 | [§7 点了一键修复却看着什么都没修](docs/troubleshooting.md#7-点了一键修复却看着什么都没修) |
+| 「规则已是最新」与「没置顶」同时出现 | [§8 规则已是最新但规则没置顶](docs/troubleshooting.md#8-规则已是最新但规则没置顶) |
+| 检查更新失败 / 更新后还是旧界面 | [§9 检查更新或更新失败](docs/troubleshooting.md#9-检查更新或更新失败) |
+
+架构纪律与验收标准见 [AGENTS.md](AGENTS.md)；分层结构、契约演进与已知缺口见 [ARCHITECTURE.md](ARCHITECTURE.md)；行为变化按时间倒序记在 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 来源与许可
 
 本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher)（MIT License）二次开发，原项目的版权与许可声明保留在 [LICENSE](LICENSE)。本仓库自 2026-11 起的界面重做、检查项扩展、节点扫描及文档维护由 huanfine 维护。
 
 MIT © Claude Switcher Contributors
-
----
-
-[AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md) · [windows/](windows/) · [linux/](linux/) · [Web 检测页](docs/WEB-README.md)
