@@ -681,6 +681,79 @@ esac''')
         self.assertNotIn("本次取证不全", detail)
 
 
+    def test_full_outage_keeps_last_verified_conclusion(self):
+        """四家源全挂、连 PTR 都解不出时,不能把已验证的 100 变成「未评级」。
+
+        2026-12-07 现场:09:04 还是「100 · 本次取证不全(仅一家风险源可达)」,
+        连着重问两轮之后 ipinfo 429 / ipapi 429 / ip-api 超时 / ipquery 超时 /
+        PTR 空,09:06 变成「未取到该出口的信誉数据,本次未评级」—— 出口一个字没变,
+        变的只是我们这一分钟能不能上网。
+
+        根因是一条**早退**:`if [ -z "$known" ]` 在沿用逻辑之前就 return 了,
+        上一次的修复只覆盖了「类型判得出、风险证据不足」那一支,漏了这一支。
+        """
+        self.stub_net(RESIDENTIAL, _ipapi("Denver"), IPINFO_RESID)
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "ok", detail)
+        self.assertEqual(self.score(detail), 100, detail)
+        cache = self.home / ".claude-switcher" / CACHE_NAME
+        before = cache.read_text(encoding="utf-8")
+
+        # 六家全空 = 连「认识这个地址」的证据都没有,type 也判不出来。
+        self.stub_net("", "", "", sfs="", widget="", scam="")
+        state2, detail2, _ = self.run_detail()
+        self.assertEqual(state2, "ok", detail2)
+        self.assertEqual(self.score(detail2), 100, detail2)
+        self.assertIn("本次取证不全", detail2)
+        self.assertIn("风险源全部不可达", detail2)
+        self.assertNotIn("未评级", detail2)
+        self.assertEqual(cache.read_text(encoding="utf-8"), before,
+                         "全挂的结果不该覆盖已验证的缓存行")
+
+    def test_full_outage_without_prior_evidence_stays_unrated(self):
+        """没有任何已验证结论时,全挂就老实说「未评级」—— 别拿别处的分数顶上。
+
+        这条守上一条的边界:沿用必须有「同一出口、上一条是 ok」这两个前提。
+        """
+        self.stub_net("", "", "", sfs="", widget="", scam="")
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "warn", detail)
+        self.assertIn("未评级", detail)
+        self.assertNotIn("评分", detail)
+
+    def test_repeated_recheck_backs_off_instead_of_hammering_sources(self):
+        """上一轮已判定取不全时,60 秒内的再次强制重问不再发请求。
+
+        固定出口只有一个 IP,ipinfo / ipapi / ip-api 的免费额度都按 IP 计:
+        2026-12-07 09:04→09:09 连点几次「重新检查」,把「只有一家可达」打成
+        「四家全挂」,分数从 100 掉到未评级 —— 我们拿自己的额度打了自己。
+        退避只在上轮 src_n<2 时生效;上轮成功说明额度还够,不拦。
+        """
+        # 直接构造「上一轮只问到一家源」的现场,而不是真的连跑两轮:
+        # 两轮之间 watch 可能插进来再跑一次检查,把记账改写成 src_n≥2,
+        # 那样测的就不是退避了(第一版就这么假绿/假红过一次)。
+        base = self.home / ".claude-switcher"
+        probe_state = base / "purity-probe.state"
+        probe_state.write_text("%d 1\n" % int(time.time()), encoding="utf-8")
+        cache = base / CACHE_NAME
+        cache.write_text(
+            "203.0.113.10|%d|ok|100|residential|"
+            "评分 100/100 · 住宅宽带 · Comcast Cable Communicat ·欺诈分0|US\n"
+            % int(time.time()), encoding="utf-8")
+        self.stub_net("", _ipapi("Denver"), "", widget="", scam="",
+                      calls="calls.log")
+
+        state, detail, _ = self.run_detail()
+        self.assertIn("秒内重复检查", detail)
+        self.assertEqual(state, "ok", detail)
+        self.assertEqual(self.score(detail), 100, detail)
+        log = (self.root / "calls.log").read_text(encoding="utf-8") \
+            if (self.root / "calls.log").exists() else ""
+        # 只断言「纯净度那四个源」没被打:同一次 checkdetail 里 ASN 属性检查也会问
+        # ipinfo / ip-api(字段串不同),那是另一件事,不该算在退避头上。
+        self.assertNotIn("proxy,hosting,mobile", log,
+                         "退避期内不该再跑纯净度的四源探测")
+
     def test_missing_risk_score_is_capped_not_skipped(self):
         """两源都在,但 ipquery 没给 risk_score:封顶 85,不能当「0 风险」白拿满分。
 
@@ -860,6 +933,10 @@ esac''')
         # 负例:证据齐全的结果同样是 24h —— 两类结果在缓存时长上没有区别,
         # 区别只在文案与封顶。谁要是又给降级结果开了个短过期,上面那条会红。
         cache.unlink()
+        # 这里测的是缓存时长,不是退避。上一轮留下的探测记账必须清掉 ——
+        # 否则 60 秒内的第二次强制重问会按设计直接沿用、连缓存都不落,
+        # 断言就看着像「缓存坏了」。
+        (self.home / ".claude-switcher" / "purity-probe.state").unlink(missing_ok=True)
         self.stub_net(RESIDENTIAL, _ipapi("Denver"), IPINFO_RESID)
         self.run_detail()
         fresh = (self.home / ".claude-switcher" / CACHE_NAME).read_text(encoding="utf-8")

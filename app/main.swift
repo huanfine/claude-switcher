@@ -5557,7 +5557,13 @@ struct UpdateSheet: View {
                         .buttonStyle(.plain)
                     } else {
                         Button { vm.performUpdate() } label: {
-                            Label(vm.updating ? "正在更新…" : "立即更新", systemImage: vm.updating ? "arrow.triangle.2.circlepath" : "square.and.arrow.down.fill")
+                            // 没有可用更新时按钮本就是 disabled,但一直写着「立即更新」,
+                            // 用户点下去毫无反应,只能判定成「热更新坏了」。把文案跟着
+                            // 状态走:已是最新就说已是最新,别留一个按不动的「立即更新」。
+                            Label(vm.updating ? "正在更新…"
+                                  : (vm.updateAvailable ? "立即更新" : "已是最新"),
+                                  systemImage: vm.updating ? "arrow.triangle.2.circlepath"
+                                  : (vm.updateAvailable ? "square.and.arrow.down.fill" : "checkmark.circle.fill"))
                                 .font(Type.bodyStrongFont)
                                 .padding(.horizontal, 16).padding(.vertical, 7)
                                 .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous).fill(ClaudeTheme.ink))

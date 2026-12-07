@@ -3368,6 +3368,11 @@ ip_class() {
 # 重新检查就够,而那一次是显式的、他自己要的。
 PURITY_CACHE_TTL=86400
 
+# 上一轮判定「取证不全」后,这段时间内的再次强制重问直接沿用上轮结论、不再发请求。
+# 60 秒:足够躲开「连点两次重新检查」,又不至于让用户改完网络后等太久才拿到新结论。
+# 判据只看上一轮的 src_n(<2 才退避),不看连续失败次数 —— 上轮成功就说明额度还在。
+PURITY_PROBE_BACKOFF=60
+
 # widget/scamalytics 两个源的请求头。scamalytics 对无 UA 的 curl 会回反爬页面,
 # ipinfo widget 偶有同样行为;不带浏览器 UA 的响应会被当成「源挂了」,
 # 类型证据悄悄缺失。写死一份 UA 不算环境值 —— 它是协议的一部分,不是机器差异。
@@ -3420,6 +3425,28 @@ purity_band() {
             elif [ "$1" -ge 30 ]; then printf '偏差'
             else printf '差'; fi ;;
     esac
+}
+
+# 同 IP 上是否有**完整验证过**的结论,有就返回 "<type>|<score>|<detail>"。
+# 沿用条件三条缺一不可:①上一条是 ok;②不带封顶/预估/未评级标记;③类型与本次一致
+# ($2 传空表示不限类型 —— 调用方连类型都没判出来时用它)。
+#
+# 抽成函数的原因:两条降级路径都要查同一件事。早退(四源全挂、连 PTR 都没有)和
+# 降级(类型判得出、风险证据不足)以前各写一遍,后者有沿用逻辑、前者没有 ——
+# 于是「四源全 429」时用户的 100 分会突然变成「未评级」,而这跟「出口变脏」毫无关系。
+_purity_verified_row() {
+    local ip="$1" want_type="${2:-}" kip kcep kver ksc kty kdt kcc
+    [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ] || return 0
+    while IFS='|' read -r kip kcep kver ksc kty kdt kcc || [ -n "$kip" ]; do
+        [ "$kip" = "$ip" ] || continue
+        case "${ksc:-}" in ''|*[!0-9]*) continue ;; esac
+        [ "$kver" = "ok" ] || continue
+        [ -z "$want_type" ] || [ "${kty:-}" = "$want_type" ] || continue
+        case "$kdt" in *"(风险未验证"*|*"(类型预估"*|*"未评级"*) continue ;; esac
+        printf '%s|%s|%s' "${kty:-}" "$ksc" "$kdt"
+        return 0
+    done < "$BASE/purity-cache.v13"
+    return 0
 }
 
 # 输出一行: <score>|<verdict>|<flags>|<detail>|<cc>
@@ -3488,6 +3515,37 @@ ip_purity() {
             printf '%s|%s|%s|%s|%s' "$cscore" "$cver" "$ctype" "$cdet" "${ccc:-}"
             return 0
         done < "$BASE/purity-cache.v13"
+    fi
+
+    # 退避:上一轮刚判定过「取证不全」时,短时间内的强制重问不再打扰四家源。
+    # 起因(2026-12-07 实测):固定出口只有一个 IP,而 ipinfo / ipapi / ip-api 的免费
+    # 额度都按 IP 计。09:04 时还有一家可达(100 分·带「本次取证不全」标注),连着重问
+    # 两轮之后四家全挂(ipinfo 429 / ipapi 429 / ip-api 超时 / ipquery 超时 / PTR 空),
+    # 09:06 就变成「未评级」。我们拿自己的额度打了自己,再把结果当成对出口的结论。
+    # 只在上轮已判定取不全(src_n<2)时生效;上轮成功说明额度还够,照常重问。
+    if [ "$force" = "1" ] && [ -n "${BASE:-}" ] && [ -f "$BASE/purity-probe.state" ]; then
+        local pep="" psv=""
+        # 显式带 IFS=' ':全局 IFS 在这里未必是默认值(同文件里有 IFS='|' 的循环,
+        # 只要有一条路径漏了恢复,read 就会把整行塞进第一个变量,退避静默失效)。
+        IFS=' ' read -r pep psv < "$BASE/purity-probe.state" 2>/dev/null || true
+        case "${pep:-}:${psv:-}" in
+            *[!0-9:]*|:*|*:) ;;
+            *)
+                if [ $((now - pep)) -lt "$PURITY_PROBE_BACKOFF" ] && [ "$psv" -lt 2 ]; then
+                    local gap row kty ksc kdt
+                    gap=$((now - pep))
+                    row=$(_purity_verified_row "$ip" "")
+                    if [ -n "$row" ]; then
+                        kty=${row%%|*}; row=${row#*|}
+                        ksc=${row%%|*}; kdt=${row#*|}
+                        printf '%s|ok|%s|%s · 本次取证不全(%s 秒内重复检查,未重复问源)|' \
+                            "$ksc" "$kty" "$kdt" "$gap"
+                    else
+                        printf '|unknown||未取到该出口的信誉数据,本次未评级(%s 秒内重复检查,未重复问源)|' "$gap"
+                    fi
+                    return 0
+                fi ;;
+        esac
     fi
 
     local q1 q2 q3 q4 q5 q6 b1 b2 b3 b4 b5 b6 rdns=""
@@ -3692,8 +3750,28 @@ ip_purity() {
     # 直接写着出口类型(hsd1 / static / tor-exit)。三家 HTTP 源全挂时,它是最后一根
     # 可用的线索,不能因为「不在那四份响应里」就当作没有。
     [ -n "$rdns" ] && known=1
+    # 记账:这一轮问到几个风险源。下面的分支要用它,下一轮的退避也用。
+    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        printf '%s %s\n' "$now" "$src_n" > "$BASE/purity-probe.state" 2>/dev/null
+    fi
     if [ -z "$known" ]; then
-        printf '|unknown||未取到该出口的信誉数据,本次未评级|'
+        # 四家 HTTP 源全挂、ipinfo 连 org 都没有、PTR 也解不出 —— 手上没有任何证据
+        # 能证明这个地址存在。但「这次问不到」不等于「这个出口没验过」:同 IP 上若有
+        # 完整验证过的结论就沿用它,只标注本次取不全。
+        # 2026-12-07 现场:09:04 还是 100 带标注,连着重问两轮后四家全 429/超时,
+        # 09:06 就变成「未评级」——出口一个字没变,变的只是我们这一分钟能不能上网。
+        # 这条路径不写缓存:沿用的结论留着原来的时间戳,过期后自然重判。
+        local row kty ksc kdt
+        row=$(_purity_verified_row "$ip" "")
+        if [ -n "$row" ]; then
+            kty=${row%%|*}; row=${row#*|}
+            ksc=${row%%|*}; kdt=${row#*|}
+            # 五段格式:score|verdict|type|detail|cc。verdict 给 ok 而不是 unknown ——
+            # 这条结论本来就是一次实测的 ok,只是这次没复测,别在没有新反证的情况下降档。
+            printf '%s|ok|%s|%s · 本次取证不全(风险源全部不可达)|' "$ksc" "$kty" "$kdt"
+        else
+            printf '|unknown||未取到该出口的信誉数据,本次未评级|'
+        fi
         return 0
     fi
     # 一家风险源都没答上来:进入降级判型,结论只能给到类型这一层。
@@ -3966,26 +4044,21 @@ ip_purity() {
         # 沿用条件三条,缺一不可:①上一条是 ok;②不带封顶/预估/未评级标记;
         # ③类型与本次判出来的一致——类型真变了是另一件事,不能被这句话盖住。
         # 沿用时**不写缓存**:已验证结论保留原来的时间戳,过期后自然重判。
-        local kip kcep kver ksc kty kdt kcc kreason
-        if [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ]; then
-            while IFS='|' read -r kip kcep kver ksc kty kdt kcc || [ -n "$kip" ]; do
-                [ "$kip" = "$ip" ] || continue
-                case "${ksc:-}" in ''|*[!0-9]*) continue ;; esac
-                [ "$kver" = "ok" ] || continue
-                [ "${kty:-}" = "$type" ] || continue
-                case "$kdt" in *"(风险未验证"*|*"(类型预估"*|*"未评级"*) continue ;; esac
-                if [ -n "$degraded" ]; then
-                    kreason="风险源全部不可达"
-                elif [ "$src_n" = "1" ]; then
-                    kreason="仅一家风险源可达"
-                else
-                    kreason="风险未验证"
-                fi
-                score="$ksc"
-                keep_detail="${kdt} · 本次取证不全(${kreason})"
-                unverified=""
-                break
-            done < "$BASE/purity-cache.v13"
+        local vrow vty vsc vdt kreason
+        vrow=$(_purity_verified_row "$ip" "$type")
+        if [ -n "$vrow" ]; then
+            vty=${vrow%%|*}; vrow=${vrow#*|}
+            vsc=${vrow%%|*}; vdt=${vrow#*|}
+            if [ -n "$degraded" ]; then
+                kreason="风险源全部不可达"
+            elif [ "$src_n" = "1" ]; then
+                kreason="仅一家风险源可达"
+            else
+                kreason="风险未验证"
+            fi
+            score="$vsc"
+            keep_detail="${vdt} · 本次取证不全(${kreason})"
+            unverified=""
         fi
     fi
 
