@@ -3471,6 +3471,14 @@ ip_purity() {
     #      缺失 + 建议换住宅」。两处都在成品文案里,旧缓存已经不成立,必须换名。
     # 注意缓存里存的是**成品文案**(第 6 列),所以任何措辞变更都得换文件名,
     # 否则用户 24 小时内看到的还是旧话 —— 这一条以后会一直踩,别再想省这个版本号。
+    # 2026-12-07:取证不全时不再覆盖「已验证」的结论。
+    #   现场:ipinfo /json 与 widget 双双 429、ipquery 超时,只剩 ip-api 一家,
+    #   固定出口的分数从 100 掉到 85「风险未验证·封顶」,三分钟后源恢复又跳回 100
+    #   ——用户什么都没改,只看到数字在动,第一反应是程序坏了。取证不全是我们手上
+    #   少一份证据,不是对出口的新结论,不该用一个更低的数字把它写进缓存。
+    #   **这里故意不换缓存文件名**:新增的「(上次实测·本次取证不全)」只出现在返回值里,
+    #   沿用时根本不写缓存,所以缓存里永远不会有新措辞;换名反而会让升级后的第一次
+    #   检查读不到已验证的 100,当场掉到 85 —— 正是这次要修的那个现象。
     if [ "$force" != "1" ] && [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ]; then
         while IFS='|' read -r cip cep cver cscore ctype cdet ccc || [ -n "$cip" ]; do
             [ "$cip" = "$ip" ] || continue
@@ -3947,11 +3955,38 @@ ip_purity() {
     # 现在改成封顶 85 且判定最多到 warn:分数表达「现有证据支持到这里」,不表达满分。
     local risk_known=""
     case "${risk:-}" in ''|*[!0-9]*) ;; *) risk_known=1 ;; esac
-    local unverified=""
+    local unverified="" keep_detail=""
     if [ -z "$risk_known" ] || [ "$src_n" -lt 2 ] || [ -n "$degraded" ]; then
         unverified=1
         # 空分数(类型不明)没有可封顶的数字,标记与判定降档照常生效。
         [ -n "$score" ] && [ "$score" -gt 85 ] && score=85
+        # 同一条出口上如果**已经**有过完整验证的结论,本次取证不全只补一句说明,
+        # 不用新的低分覆盖它。理由与用户反馈见 PURITY_CACHE_TTL 上方的 v14 注记:
+        # 分数应该反映「这条出口验到什么程度」,而不是「这一分钟我们的源活着没有」。
+        # 沿用条件三条,缺一不可:①上一条是 ok;②不带封顶/预估/未评级标记;
+        # ③类型与本次判出来的一致——类型真变了是另一件事,不能被这句话盖住。
+        # 沿用时**不写缓存**:已验证结论保留原来的时间戳,过期后自然重判。
+        local kip kcep kver ksc kty kdt kcc kreason
+        if [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ]; then
+            while IFS='|' read -r kip kcep kver ksc kty kdt kcc || [ -n "$kip" ]; do
+                [ "$kip" = "$ip" ] || continue
+                case "${ksc:-}" in ''|*[!0-9]*) continue ;; esac
+                [ "$kver" = "ok" ] || continue
+                [ "${kty:-}" = "$type" ] || continue
+                case "$kdt" in *"(风险未验证"*|*"(类型预估"*|*"未评级"*) continue ;; esac
+                if [ -n "$degraded" ]; then
+                    kreason="风险源全部不可达"
+                elif [ "$src_n" = "1" ]; then
+                    kreason="仅一家风险源可达"
+                else
+                    kreason="风险未验证"
+                fi
+                score="$ksc"
+                keep_detail="${kdt} · 本次取证不全(${kreason})"
+                unverified=""
+                break
+            done < "$BASE/purity-cache.v13"
+        fi
     fi
 
     # 判定比分数严:分数是 IP 信誉(宽口径),判定回答的是「能不能拿它开 Claude」。
@@ -4077,7 +4112,14 @@ ip_purity() {
         fail) vlabel="判定:拦启动" ;;
         warn) vlabel="判定:仅提示" ;;
     esac
-    local detail="${score_label} · ${tlabel} · ${who}${flags}${vlabel:+ · $vlabel}${next:+ · $next}"
+    local detail
+    if [ -n "$keep_detail" ]; then
+        # 沿用上一条已验证结论:分数、类型、运营商、判定都来自那次实测,
+        # 末尾补一句本次为什么没复测。前缀仍是「评分 N/100」,下游与测试照常取数。
+        detail="$keep_detail"
+    else
+        detail="${score_label} · ${tlabel} · ${who}${flags}${vlabel:+ · $vlabel}${next:+ · $next}"
+    fi
 
     # 结论一律按 24h 缓存,不再按「证据齐不齐」分两种过期时间。
     # 那套提前过期正是后台重查的发动机:它把一个「这次没查全」的观察
@@ -4085,7 +4127,7 @@ ip_purity() {
     # 都在跑 check 的巡检,不是人。证据不齐只影响**文案与封顶**(见上),
     # 不该影响一条缓存能活多久。要新的,就由 checkdetail 显式传 force 来要。
     local cache_epoch="$now" lock="$BASE/.purity-cache.lock" got=0 i owner tmp
-    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+    if [ -z "$keep_detail" ] && [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
         # 节点扫描会并发给多个 IP 打分,每个后台子 shell 都会落缓存;不锁的话
         # 两份 grep -v 会各自读同一份旧文件,后写的那份把先写的结果抹掉。
         # 锁目录里记下创建时间:进程被 kill / 断电会留下一把空锁,之后 5 次 mkdir

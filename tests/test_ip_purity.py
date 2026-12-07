@@ -639,7 +639,47 @@ esac''')
         self.assertEqual(self.score(detail), 85, detail)
         self.assertIn("仅一家风险源可达", detail)
 
-    # ---- 精确度:分数要能表达「证据到什么程度」,而不是「落在第几档」 ----
+    def test_degraded_probe_keeps_last_verified_conclusion(self):
+        """取证不全不覆盖已验证结论 —— 分数该反映出口,不反映我们这一分钟能不能上网。
+
+        2026-12-07 现场:固定出口 66.17.65.38 的分数从 100 掉到 85
+        「风险未验证·封顶」,三分钟后源恢复又跳回 100,用户什么都没改。
+        现在同一出口只要**曾经**验出过 ok,本次取证不全就只用一句话标注,
+        分数、类型、判定沿用上次实测;封顶 85 留给从来没验证过的出口。
+        沿用时缓存行不许被改写 —— 已验证结论得保住自己的时间戳。
+        """
+        self.stub_net(RESIDENTIAL, _ipapi("Denver"), IPINFO_RESID)
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "ok", detail)
+        self.assertEqual(self.score(detail), 100, detail)
+
+        cache = self.home / ".claude-switcher" / CACHE_NAME
+        before = cache.read_text(encoding="utf-8")
+
+        # ipquery 掉线、ip-api 失败,只剩 widget 一家 —— 类型还能判成住宅,
+        # 但风险维度没验过,这正是「取证不全」的形态。
+        self.stub_net("", _ipapi(status="fail"), "", widget=_widget())
+        state2, detail2, _ = self.run_detail()
+        self.assertEqual(state2, "ok", detail2)
+        self.assertEqual(self.score(detail2), 100, detail2)
+        self.assertIn("本次取证不全", detail2)
+        self.assertIn("仅一家风险源可达", detail2)
+        self.assertNotIn("封顶", detail2)
+        self.assertEqual(cache.read_text(encoding="utf-8"), before,
+                         "取证不全的结果不该覆盖已验证的缓存行")
+
+    def test_degraded_probe_without_prior_evidence_still_caps(self):
+        """没有任何已验证结论时,取证不全照旧封顶 85 —— 别把「没查过」当成「查过」。
+
+        这条守的是上一条的边界:保留机制只认「同一出口、类型一致、上一条是 ok」,
+        新出口或类型不明的出口仍然拿 85 与「仅提示」。
+        """
+        self.stub_net("", _ipapi(status="fail"), "", widget=_widget())
+        state, detail, _ = self.run_detail()
+        self.assertEqual(state, "warn", detail)
+        self.assertEqual(self.score(detail), 85, detail)
+        self.assertNotIn("本次取证不全", detail)
+
 
     def test_missing_risk_score_is_capped_not_skipped(self):
         """两源都在,但 ipquery 没给 risk_score:封顶 85,不能当「0 风险」白拿满分。
