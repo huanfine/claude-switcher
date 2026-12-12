@@ -4,6 +4,42 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.22-dev（2026-12-12）
+
+### 修复
+
+- **桌面版内嵌的 Claude Code 不再被当成终端 CLI**
+  触发条件：Claude 桌面版开着任一 Claude Code 会话（每个会话一个进程，进程名正好是 `claude`），
+  此时点「启动 / 切换账号」报「Claude Code 正在运行，请先在终端退出」，0 秒失败。
+  2026-12-12 实测：`pgrep -x claude` 命中 4 个，命令行全部指向
+  `~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude`，
+  父进程是 `Claude.app/Contents/Helpers/disclaimer`；机器上并没有终端 CLI。
+  影响组件：`core/claude-switch.sh` 的 `claude_cli_running()`、`app/main.swift` 的 `claudeCLIRunning()`。
+  根因：判据只认进程名。连带三处：槽位卡恒显示「当前 · 运行中」、`switch_to` 前置门禁秒退
+  （客户端日志 `command=switch exit=1 duration_ms=0`）、`node_gate` 一直不放行「应用最优节点」。
+  行为：新增 `CLAUDE_DESKTOP_CLI_MARK` 与 `claude_cli_pids()` —— 先按三装法取 pid，再减掉命令行带
+  这个标记的进程；`claude_cli_running()` 只回答「终端里有没有独立 CLI」。桌面版仍归
+  `claude_app_running` 与 `quit_claude` 管。App 侧探针改成同一口径，两处必须一起改。
+  保留：`stop_claude_now` 的 `pkill -x claude` 不动 —— 熔断时本就要断掉所有 Claude 进程，
+  `tests/test_watch.py` 钉住这条契约。
+
+- **纯净度不再因为「我们取数只剩一家」就把固定出口判成 warn**
+  触发条件：同一出口上一次已验证为 ok，本次 `src_n<2`（风险源只剩一家可达）。
+  2026-12-12 实测：出口 66.17.65.38 一字未变；`api.ipquery.io` 与 `scamalytics.com` 在 Clash 规则里
+  没有任何覆盖，命中兜底组后 TCP 超时，ipinfo widget 回 429 —— src_n=1 → 分数封顶 85 → 判定 warn。
+  影响组件：`core/claude-switch.sh` 的 `_purity_verified_row()`。
+  根因：`purity-cache.v13` 是新口径文件，升级时没有继承 v12，同一出口 12-06 的
+  `ok|100|residential` 落在 v12 里读不到 → 「沿用已验证结论」永不触发 → 24 小时 TTL 内一直是 warn，
+  界面读起来像「固定 IP 出问题了」。
+  行为：`_purity_verified_row()` 先查 v13、没有再回退读 v12（只读不写回，不改变缓存口径；
+  两个文件行格式相同）。实测改前返回空、改后返回 `residential|100|…`，
+  `checkdetail` 输出 `IP纯净度=ok:评分 100/100 … · 本次取证不全(仅一家风险源可达)`。
+
+### 文档
+
+- AGENTS.md 补「桌面版内嵌 CLI 不算终端 CLI」的判据与连带影响；排障手册加一行
+  「点启动没反应 / 退出后仍显示运行中」；IP 评分证据边界补「已验证结论跨缓存文件沿用」。
+
 ## v1.8.21-dev（2026-12-07）
 
 ### 修复

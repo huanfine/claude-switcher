@@ -3435,17 +3435,25 @@ purity_band() {
 # 降级(类型判得出、风险证据不足)以前各写一遍,后者有沿用逻辑、前者没有 ——
 # 于是「四源全 429」时用户的 100 分会突然变成「未评级」,而这跟「出口变脏」毫无关系。
 _purity_verified_row() {
-    local ip="$1" want_type="${2:-}" kip kcep kver ksc kty kdt kcc
-    [ -n "${BASE:-}" ] && [ -f "$BASE/purity-cache.v13" ] || return 0
-    while IFS='|' read -r kip kcep kver ksc kty kdt kcc || [ -n "$kip" ]; do
-        [ "$kip" = "$ip" ] || continue
-        case "${ksc:-}" in ''|*[!0-9]*) continue ;; esac
-        [ "$kver" = "ok" ] || continue
-        [ -z "$want_type" ] || [ "${kty:-}" = "$want_type" ] || continue
-        case "$kdt" in *"(风险未验证"*|*"(类型预估"*|*"未评级"*) continue ;; esac
-        printf '%s|%s|%s' "${kty:-}" "$ksc" "$kdt"
-        return 0
-    done < "$BASE/purity-cache.v13"
+    local ip="$1" want_type="${2:-}" kip kcep kver ksc kty kdt kcc cf
+    [ -n "${BASE:-}" ] || return 0
+    # v13 是新口径的缓存文件,升级时没有继承 v12 —— 于是同一出口的已验证结论
+    # 凭空消失,下一次取数只要只剩一家源就当场掉到 85。2026-12-12 就是这个形态:
+    # 固定出口 66.17.65.38 一条没变,纯净度从 100/ok 变成 85/warn,并且回不去。
+    # 所以先查 v13,没有再回退读 v12。只读不写:不把旧行搬进 v13,不改变缓存口径;
+    # 两个文件的行格式相同(ip|epoch|verdict|score|type|detail|cc)。
+    for cf in "$BASE/purity-cache.v13" "$BASE/purity-cache.v12"; do
+        [ -f "$cf" ] || continue
+        while IFS='|' read -r kip kcep kver ksc kty kdt kcc || [ -n "$kip" ]; do
+            [ "$kip" = "$ip" ] || continue
+            case "${ksc:-}" in ''|*[!0-9]*) continue ;; esac
+            [ "$kver" = "ok" ] || continue
+            [ -z "$want_type" ] || [ "${kty:-}" = "$want_type" ] || continue
+            case "$kdt" in *"(风险未验证"*|*"(类型预估"*|*"未评级"*) continue ;; esac
+            printf '%s|%s|%s' "${kty:-}" "$ksc" "$kdt"
+            return 0
+        done < "$cf"
+    done
     return 0
 }
 
@@ -5471,11 +5479,31 @@ claude_app_running() {
     pgrep -f "Claude.app/Contents/MacOS/Claude" >/dev/null 2>&1
 }
 
+# 桌面版内嵌的 Claude Code 进程名也叫 claude,但它是桌面 App 的会话:
+# 命令行里带 App Support 下的 claude-code-fixed 路径,不占终端、也不是用户
+# 装的那套 CLI。混进判据的后果是连锁的(2026-12-12 实测):
+#   · 槽位卡恒显示「运行中」,退出桌面后只要有残留会话仍是运行中;
+#   · switch_to 的门禁秒退(exit=1 且耗时 0ms),点「启动」实际没拉起 Claude;
+#   · node-gate 一直判「Claude 正在运行」,应用最优节点永不出现。
+# 桌面版本身归 claude_app_running 与 quit_claude 管,不该混进 CLI 判据。
+CLAUDE_DESKTOP_CLI_MARK="Library/Application Support/Claude/claude-code-fixed/"
+
+# 输出真正的终端 CLI pid(空格分隔)。三个装法都认,但要减掉桌面内嵌那份。
+claude_cli_pids() {
+    local all skip p out=""
+    all=$( { pgrep -x claude; pgrep -f "claude-code/cli.js"; pgrep -f "@anthropic-ai/claude-code"; } 2>/dev/null \
+        | sort -u | tr '\n' ' ' )
+    [ -n "${all// /}" ] || return 0
+    skip=$(pgrep -f "$CLAUDE_DESKTOP_CLI_MARK" 2>/dev/null | sort -u | tr '\n' ' ')
+    for p in $all; do
+        case " $skip " in *" $p "*) continue ;; esac
+        out="$out $p"
+    done
+    printf '%s' "${out# }"
+}
+
 claude_cli_running() {
-    pgrep -x claude >/dev/null 2>&1 && return 0
-    pgrep -f "claude-code/cli.js" >/dev/null 2>&1 && return 0
-    pgrep -f "@anthropic-ai/claude-code" >/dev/null 2>&1 && return 0
-    return 1
+    [ -n "$(claude_cli_pids)" ]
 }
 
 claude_running() {

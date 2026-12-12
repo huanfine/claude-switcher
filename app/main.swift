@@ -1422,9 +1422,17 @@ final class VM: ObservableObject {
         cliProbeAt = now
         let probe = Process()
         probe.executableURL = URL(fileURLWithPath: "/bin/sh")
-        probe.arguments = ["-c", "pgrep -x claude >/dev/null 2>&1"
-            + " || pgrep -f claude-code/cli.js >/dev/null 2>&1"
-            + " || pgrep -f @anthropic-ai/claude-code >/dev/null 2>&1"]
+        // 桌面版内嵌的 Claude Code 进程名也叫 claude(命令行里带 App Support 下的
+        // claude-code-fixed 路径)。它不是终端 CLI:混进判据会让槽位卡在退出桌面后
+        // 仍显示「运行中」。口径与核心 claude_cli_pids 一致,两处必须一起改。
+        probe.arguments = ["-c",
+            "a=$( { pgrep -x claude; pgrep -f claude-code/cli.js;"
+            + " pgrep -f @anthropic-ai/claude-code; } 2>/dev/null | sort -u | tr '\\n' ' ');"
+            + " case \"$a\" in ''|' ') exit 1;; esac;"
+            + " s=$(pgrep -f 'Library/Application Support/Claude/claude-code-fixed/'"
+            + " 2>/dev/null | sort -u | tr '\\n' ' ');"
+            + " for p in $a; do case \" $s \" in *\" $p \"*) continue;; esac; exit 0; done;"
+            + " exit 1"]
         probe.standardOutput = FileHandle.nullDevice
         probe.standardError = FileHandle.nullDevice
         do { try probe.run() } catch {

@@ -203,6 +203,7 @@ IP 纯净度那侧是独立的证据 bug，别和上面混：
 同一轮实机复查又挖出四个连带坑，**改评分模型之前先排除它们**：
 
 - **陈旧缓存锁**：`.purity-cache.lock` 是 `mkdir` 出来的目录，进程被 kill / 断电会留下空目录，此后 5 次 `mkdir` 全失败、`got=0` 就整段不写缓存。本机实测一把 23 小时前的锁，导致每次检查都重新打四个网络请求、分数随网络抖动飘。锁目录里必须记创建时间，超过 60 秒回收；抢不到锁也要落盘（少一行缓存只是多查一次，静默丢结果会让 24h 复用整套口径失效）。`tests/test_ip_purity.py` 两个用例分别钉住「陈旧锁被回收」与「活锁不丢结果」。
+- **已验证结论要跨缓存文件沿用（1.8.22-dev）**：`purity-cache.vN` 跟着口径换名，新文件不继承旧的，同一出口的 `ok` 结论会凭空消失；下一次只要风险源只剩一家（`src_n=1`）就当场掉到 85，并被 24h TTL 钉住，界面读起来像「固定 IP 变脏了」。2026-12-12 实测：出口 66.17.65.38 一字未变，12-06 的 `ok|100|residential` 在 v12、v13 里只有一条 `warn|85`，于是全天都是 warn。`_purity_verified_row()` 现在按 v13 → v12 顺序找，只读不写回、不改变缓存口径（两个文件行格式相同）。**换口径时不要再换文件名** —— `PURITY_CACHE_TTL` 上方那段注释已经把这条写过一次，这次是它的复发。
 - **名字不在住宅白名单 ≠ 机房（2026-11-06 改过口径，别再改回去）。** 旧写法是 `ip_class` 对白名单外的运营商一律回 `hosting`；白名单只覆盖 11 个国家的几十家运营商，于是 GTT（AS3257）这种 ipquery `is_datacenter:false`、ip-api `hosting:false`、`risk_score:0` 的出口被报「疑似机房 · 建议换住宅节点」，而 ip.net.coffee 判它「住宅 98/100」。
   现在 `ip_class` 三态：白名单命中 → `residential`；名字含 hosting/cloud/vps/datacenter/colo/backbone/transit/cdn 等**明确机房词** → `hosting`；其余 → `unknown`。
   判型处再补一条 `clean_residential`：两家风险源都可达（`src_n>=2`）、风险标志全否、`risk_score<=10`、无滥用记录、名字里没有机房词 → 判 `residential`（与网站同口径）。**缺任何一条就退回 `unknown`（70 分、`warn`）**，所以这不是「没查到就放行」。
@@ -222,6 +223,7 @@ IP 纯净度那侧是独立的证据 bug，别和上面混：
 - **不要**把 `~/.claude` 塞进 `accounts/<A-H>` 树：那棵树的语义是「桌面版数据目录的内容」，混入子目录会被原样复制回 `DATA`。并列放 `$BASE/cli` 也不动老快照，避免迁移几百 MB 历史目录。
 - 归档用**移动语义**：`archive_cli` 先 `mv ~/.claude`，失败要能把已挪走的部分放回原位，不能留「目录没了、`~/.claude.json` 还在」的半截状态；`restore_cli` 会**先清空现场**再放回，目标槽位没存档时 `~/.claude` 和 `~/.claude.json` 一并删除 —— 否则没存过的槽位会接着用上一个账号的登录态，等于没隔离。
 - `switch_to` 开头用 `claude_cli_running` 挡住「终端里开着 claude 就切」：CLI 没有 osascript 那种优雅退出口子，直接把正在写的目录抽走会丢状态。进程判据三选一：`pgrep -x claude`（brew / `~/.local/bin` 的原生二进制，`argv[0]` 就是 `claude`）、`claude-code/cli.js`、`@anthropic-ai/claude-code`；大小写敏感，不能误伤桌面 App 的 `Claude`。
+- **桌面版内嵌的 Claude Code 不算终端 CLI（1.8.22-dev）**：桌面版每开一个 Code 会话就派生一个进程名正好是 `claude` 的内嵌 CLI，路径在 `~/Library/Application Support/Claude/claude-code-fixed/` 下，父进程是 `Claude.app/Contents/Helpers/disclaimer`。只按 `pgrep -x claude` 判，会把它们全认成终端 CLI —— 2026-12-12 实测后果是：槽位卡恒显示「当前 · 运行中」、`switch_to` 前置门禁秒退（客户端日志 `command=switch exit=1 duration_ms=0`）、`node_gate` 永不放行「应用最优节点」。判据收在 `claude_cli_pids()`：三装法取 pid，再减掉命令行带 `CLAUDE_DESKTOP_CLI_MARK` 的进程；`claude_cli_running()` 只回答「终端里有没有独立 CLI」。App 侧 `claudeCLIRunning()` 是同一口径，改一处必须改两处。`stop_claude_now` 里的 `pkill -x claude` **不动** —— 熔断本就要断掉所有 Claude 进程，`tests/test_watch.py` 钉住这条契约。另外注意：`pgrep -P` 显示 disclaimer 是桌面主进程的子进程，所以「退出桌面后会话还活着」多半是**只关了窗口、进程没退**，不是残留。
 - `status` 会把每个槽位的 CLI 存档体积报成 `cliA=151M@2026-11-04`，界面据此在卡片上加一个 `CLI` 角标；老脚本不输出这个字段，缺了就当没有，不能因此判 `status` 失败。
 
 ## 独立代理诊断
@@ -300,6 +302,7 @@ App 退出时必须 `stopWatch()`。App 关了而巡检还在杀 Claude，是最
 | 修改 App 后界面没变化 | 菜单栏版本关闭窗口仅隐藏；`pkill` 匹配中文路径还可能因 Unicode NFD 编码失配而静默失败 | 先从盾牌菜单选「退出 Claude 环境检查器」，再替换 App；开发排障也可按进程名退出测试实例。不要把关窗改回退出，以免破坏菜单栏驻留 |
 | headless Chrome 做 WebRTC 检测无结果 | headless 模式 ICE 子系统不产出候选 | 不要走浏览器路线，用本项目的纯 Python STUN 探针 |
 | 代理节点报错但流量没泄漏 | 节点被重置时隧道内请求失败≠泄漏；Fail-Closed 下流量只断不绕 | 换线路即可 |
+| 点「启动 / 切换账号」0 秒失败，槽位卡却写着「当前 · 运行中」 | Claude 桌面版开着 Code 会话时，内嵌 CLI 的进程名也叫 `claude`，旧判据把它当成终端 CLI | 1.8.22-dev 起判据排除 `claude-code-fixed/` 下的进程；旧版本先在桌面版里关掉所有 Code 会话。另外「运行中」包含「进程在、窗口不在」——只关窗口不等于退出应用 |
 | 切换账号报「存在待恢复快照，拒绝覆盖」 | 上次归档被中断，`~/.claude-switcher/accounts/<账号>.new` 或 `.previous` 残留（可能是唯一副本） | 先确认 `<账号>/` 是否完整；若有 `.previous` 且正式目录缺失，用它恢复；确认无价值后再删除 `.new`/`.previous` 重试 |
 | 规则置顶显示「内核缺少 Claude 域名」/「环境层未就绪」 | 前者是 rule 模式下 Script.js 未启用或规则被覆盖；后者是代理组名没取到，环境层（`env.json`）不完整，与规则本身无关 | 前者跑 `fix` 写全局扩展脚本；后者先跑 `fix` 让它反查内核补出代理组，再看提示重试。global 模式下规则本不生效（正常），显示为 ok |
 | WebRTC 检测失败但 TUN 正常 | STUN 被国内直连规则匹配、全局脚本未启用、代理组或节点 UDP 能力不符 | Clash Verge 运行 `fix` 写入全局 Script.js；FlClash 运行 `fix` 备份并在当前 Profile 事务写入域名与 UDP 3478/5349/19302 规则，重启验证，失败回滚。默认 proxy；`WEBRTC_POLICY=reject claude-switch.sh fix` 可切换并持久化拒绝策略（影响部分通话）。不要再向全局 Merge.yaml 手写 prepend-rules，不要把无 STUN 响应视为零暴露 |
